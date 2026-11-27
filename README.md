@@ -9,6 +9,9 @@ at a time, the first time something opens it, then cached locally.
   `GET /blob/:id`).
 - `client/` — the `ovc` CLI (Bun) and the background daemon (Node) that owns
   the FUSE mount.
+- `ovc-core/` — content-addressed VCS core (Merkle trees, objects, commit/log/
+  diff, push to a Bun server). Standalone Bun project; see
+  `ovc-core/README.md`.
 
 The daemon runs under **Node**, not Bun — Bun's libuv shim doesn't implement
 `uv_sem_init`, which `@cocalc/fuse-native`'s background thread needs, and it
