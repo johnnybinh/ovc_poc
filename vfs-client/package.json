@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "bin": {
-    "ovc": "./src/cli.ts"
+    "ovc": "./src/cli/cli.ts"
   },
   "scripts": {
-    "ovc": "bun run src/cli.ts"
+    "ovc": "bun run src/cli/cli.ts"
   },
   "dependencies": {
     "@bunli/core": "^0.9.1",

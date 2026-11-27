@@ -2,8 +2,8 @@
 import { createCLI, defineCommand } from "@bunli/core";
 import { existsSync } from "fs";
 import { join, resolve } from "path";
-import { send, SOCK_PATH } from "./ipc.ts";
-import type { Response } from "./ipc.ts";
+import { send, SOCK_PATH } from "../core/ipc.ts";
+import type { Response } from "../core/ipc.ts";
 
 async function ensureDaemon() {
   try {
@@ -12,7 +12,7 @@ async function ensureDaemon() {
   } catch {
     // not running, fall through to spawn
   }
-  const daemonPath = join(import.meta.dir, "daemon.ts");
+  const daemonPath = join(import.meta.dir, "..", "daemon.ts");
   const proc = Bun.spawn(["node", daemonPath], {
     stdio: ["ignore", "ignore", "ignore"],
     detached: true,
@@ -59,13 +59,13 @@ const clone = defineCommand({
   },
 });
 
-const unmount = defineCommand({
-  name: "unmount",
+const rm = defineCommand({
+  name: "rm",
   description: "Unmount a previously mounted virtual filesystem",
   handler: async ({ positional }) => {
     const [mountpoint] = positional;
     if (!mountpoint) {
-      console.error("usage: ovc unmount <mountpoint>");
+      console.error("usage: ovc rm <mountpoint>");
       process.exitCode = 1;
       return;
     }
@@ -85,18 +85,39 @@ const daemon = defineCommand({
   name: "daemon",
   description: "Control the ovc background daemon",
   handler: async ({ positional }) => {
-    if (positional[0] === "stop") {
-      report(await send({ cmd: "shutdown" }));
+    const sub = positional[0] ?? "status";
+    if (!["status", "stop", "restart"].includes(sub)) {
+      console.error("usage: ovc daemon [status|stop|restart]");
+      process.exitCode = 1;
       return;
     }
-    console.error("usage: ovc daemon stop");
-    process.exitCode = 1;
+    let res: Response;
+    try {
+      res = await send({ cmd: "status" });
+    } catch {
+      if (sub === "restart") {
+        await ensureDaemon();
+        console.log("ok");
+      } else {
+        console.log("daemon not running");
+      }
+      return;
+    }
+    if (sub === "status") {
+      console.log("daemon running");
+      return report(res);
+    }
+    report(await send({ cmd: "shutdown" }));
+    if (sub === "stop") return;
+    // the new daemon remounts what the old one had, from ~/.ovc/mounts.json
+    for (let i = 0; i < 50 && existsSync(SOCK_PATH); i++) await new Promise((r) => setTimeout(r, 100));
+    await ensureDaemon();
   },
 });
 
 const cli = await createCLI({ name: "ovc", version: "0.0.1", description: "Lazy VFS-backed version control POC" });
 cli.command(clone);
-cli.command(unmount);
+cli.command(rm);
 cli.command(status);
 cli.command(daemon);
 await cli.run();

@@ -1,0 +1,88 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, readFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import Fuse from "@cocalc/fuse-native";
+import { BlobStore } from "../src/core/store.ts";
+import { Checkout } from "../src/core/checkout.ts";
+import { fuseOps } from "../src/channels/fuse.ts";
+
+// Exercises the core and FUSE channel without a real mount (that needs /dev/fuse).
+
+function call<T>(fn: (cb: (...args: any[]) => void) => void): Promise<T[]> {
+  return new Promise((resolve) => fn((...args) => resolve(args as T[])));
+}
+
+function setup(entries: { path: string; blobId: string }[]) {
+  const dir = mkdtempSync(join(tmpdir(), "ovc-"));
+  const co = new Checkout(new BlobStore("http://unused.invalid", join(dir, "blobs")), join(dir, "overlay"), "/mnt");
+  co.loadTree(entries.map((e) => ({ ...e, size: 5, mode: 0o100644 })));
+  return { co, ops: fuseOps(co), dir };
+}
+
+async function withFetch(fn: () => Promise<void>) {
+  const fetched: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: URL) => {
+    fetched.push(String(url));
+    return new Response("hello");
+  }) as any;
+  try {
+    await fn();
+  } finally {
+    globalThis.fetch = original;
+  }
+  return fetched;
+}
+
+test("open() lazily fetches a blob once, then reuses the materialized file", async () => {
+  const { co, ops } = setup([{ path: "a.txt", blobId: "a.txt" }]);
+  const fetched = await withFetch(async () => {
+    const [err, fd] = await call<number>((cb) => ops.open!("/a.txt", 0, cb));
+    expect(err).toBe(0);
+    expect(readFileSync(co.overlayPath(co.file("/a.txt")), "utf8")).toBe("hello");
+    ops.release!("/a.txt", fd!, () => {});
+    const [err2] = await call<number>((cb) => ops.open!("/a.txt", 0, cb));
+    expect(err2).toBe(0);
+  });
+  expect(fetched.length).toBe(1);
+});
+
+test("rmdir rejects a non-empty directory and succeeds once emptied", async () => {
+  const { co, ops } = setup([{ path: "d/f.txt", blobId: "d/f.txt" }]);
+  expect((await call<number>((cb) => ops.rmdir!("/d", cb)))[0]).toBe(Fuse.ENOTEMPTY);
+  expect((await call<number>((cb) => ops.unlink!("/d/f.txt", cb)))[0]).toBe(0);
+  expect((await call<number>((cb) => ops.rmdir!("/d", cb)))[0]).toBe(0);
+  expect(() => co.lookup("/d")).toThrow("ENOENT");
+});
+
+test("rename moves a directory and keeps each file's source blob", async () => {
+  const { co, ops } = setup([{ path: "src/a.txt", blobId: "src/a.txt" }]);
+  expect((await call<number>((cb) => ops.rename!("/src", "/dest", cb)))[0]).toBe(0);
+  expect((await call<number>((cb) => ops.getattr!("/src/a.txt", cb)))[0]).toBe(Fuse.ENOENT);
+  // the old code overwrote blobId with the new path, so this fetched the wrong blob
+  const fetched = await withFetch(async () => {
+    expect((await call<number>((cb) => ops.open!("/dest/a.txt", 0, cb)))[0]).toBe(0);
+  });
+  expect(fetched).toEqual(["http://unused.invalid/blob/src/a.txt"]);
+});
+
+test("a new Checkout restores the saved tree and local edits", async () => {
+  const { co, ops, dir } = setup([{ path: "docs/a.txt", blobId: "docs/a.txt" }]);
+  await withFetch(async () => {
+    await call((cb) => ops.open!("/docs/a.txt", 0, cb));
+  });
+  co.createFile("/new.txt", 0o644);
+  co.rename("/docs", "/notes");
+
+  const again = new Checkout(new BlobStore("http://unused.invalid", join(dir, "blobs")), join(dir, "overlay"), "/mnt");
+  expect(again.restored).toBe(true);
+  const a = again.file("/notes/a.txt");
+  expect(a.blobId).toBe("docs/a.txt");
+  expect(a.materialized).toBe(true);
+  expect(a.mtime).toBeInstanceOf(Date);
+  expect(readFileSync(again.overlayPath(a), "utf8")).toBe("hello");
+  expect(again.file("/new.txt").blobId).toBe(null);
+  // nextId was restored, so a new node can't reuse an existing node's overlay file
+  expect(again.createFile("/b.txt", 0o644).id).toBeGreaterThan(again.file("/new.txt").id);
+});

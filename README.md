@@ -28,6 +28,15 @@ stays on Bun/bunli and just spawns the daemon as a `node` child process.
 - `fuse3` (usually preinstalled) — provides `fusermount3`, used to manually
   force-unmount a stuck mountpoint if needed.
 
+## macOS (untested POC)
+
+On macOS the daemon mounts through macFUSE's FSKit backend (macOS 15.4+,
+recommended 26+), which needs no kernel extension. Install macFUSE from
+https://macfuse.github.io, enable its file system extension in System
+Settings > General > Login Items & Extensions, then `bun install` in
+`vfs-client/` as below (`@cocalc/fuse-native` builds against macFUSE's libfuse).
+The setup steps are otherwise the same. Mount code is in `vfs-client/src/channels/macos.ts`.
+
 ## Setup
 
 1. Install the system packages above (apt/dnf/pacman/etc., whatever your
@@ -67,7 +76,7 @@ cd vfs-mock-server && bun run start
 In another shell, clone it as a mount (daemon auto-starts on first use):
 ```
 cd vfs-client
-bun run src/cli.ts clone http://localhost:8787 /tmp/demo
+bun run src/cli/cli.ts clone http://localhost:8787 /tmp/demo
 # or, after `bun link`: ovc clone http://localhost:8787 /tmp/demo
 ```
 
@@ -78,15 +87,17 @@ what's actually been pulled.
 
 When done:
 ```
-ovc unmount /tmp/demo
+ovc rm /tmp/demo
 ovc daemon stop
 ```
 
 ## Other commands
 
 - `ovc status` — list active mounts.
-- `ovc unmount <mountpoint>` — detach a mount.
+- `ovc rm <mountpoint>` — detach a mount.
+- `ovc daemon [status]` — show whether the daemon is running and its mounts.
 - `ovc daemon stop` — unmount everything and shut the daemon down.
+- `ovc daemon restart` — stop the daemon and start a fresh one; it remounts what was mounted, with local edits.
 
 If a mount is ever stuck (daemon killed without unmounting first), detach it
 directly at the kernel level: `fusermount3 -u <mountpoint>` (add `-z` for a
@@ -95,6 +106,8 @@ lazy unmount if that fails).
 ## Known limitations (POC scope)
 
 - Writes are local-only — nothing is ever pushed back to the server.
-- Daemon state (tree index, open mounts) is in-memory only; it does not
-  survive a daemon restart.
+- Each mount's tree is saved to `~/.ovc/cache/overlay/<hash>/tree.json`
+  after every change, and active mounts to `~/.ovc/mounts.json`, so a daemon
+  restart brings mounts and local edits back. A shell inside a mount still
+  has to `cd` out and back in after a restart.
 - No auth on the mock server; it's for localhost use only.
