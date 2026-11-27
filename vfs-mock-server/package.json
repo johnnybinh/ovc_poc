@@ -1,5 +1,5 @@
 {
-  "name": "ovc-mock-server",
+  "name": "vfs-mock-server",
   "private": true,
   "type": "module",
   "scripts": {

@@ -5,13 +5,13 @@ virtual filesystem instead of cloning it. `ovc clone` fetches only the file
 tree (paths, sizes, modes); actual file content is pulled lazily, one file
 at a time, the first time something opens it, then cached locally.
 
-- `server/` — mock remote: serves a fixture directory over HTTP (`GET /tree`,
+- `vfs-mock-server/` — mock remote: serves a fixture directory over HTTP (`GET /tree`,
   `GET /blob/:id`).
-- `client/` — the `ovc` CLI (Bun) and the background daemon (Node) that owns
+- `vfs-client/` — the `ovc` CLI (Bun) and the background daemon (Node) that owns
   the FUSE mount.
-- `ovc-core/` — content-addressed VCS core (Merkle trees, objects, commit/log/
+- `merkle-vcs/` — content-addressed VCS core (Merkle trees, objects, commit/log/
   diff, push to a Bun server). Standalone Bun project; see
-  `ovc-core/README.md`.
+  `merkle-vcs/README.md`.
 
 The daemon runs under **Node**, not Bun — Bun's libuv shim doesn't implement
 `uv_sem_init`, which `@cocalc/fuse-native`'s background thread needs, and it
@@ -42,8 +42,8 @@ stays on Bun/bunli and just spawns the daemon as a `node` child process.
 
 3. Install dependencies in both packages:
    ```
-   cd server && bun install
-   cd ../client && bun install
+   cd vfs-mock-server && bun install
+   cd ../vfs-client && bun install
    ```
    The client install builds `@cocalc/fuse-native`'s native addon via
    `node-gyp`; Bun will block its postinstall script the first time —
@@ -54,19 +54,19 @@ stays on Bun/bunli and just spawns the daemon as a `node` child process.
 
 4. (Optional) Put `ovc` on your `PATH` as a real command:
    ```
-   cd client && bun link
+   cd vfs-client && bun link
    ```
 
 ## Running it
 
 Start the mock server:
 ```
-cd server && bun run start
+cd vfs-mock-server && bun run start
 ```
 
 In another shell, clone it as a mount (daemon auto-starts on first use):
 ```
-cd client
+cd vfs-client
 bun run src/cli.ts clone http://localhost:8787 /tmp/demo
 # or, after `bun link`: ovc clone http://localhost:8787 /tmp/demo
 ```

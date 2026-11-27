@@ -1,4 +1,4 @@
-# ovc-cli
+# merkle-vcs
 
 To install dependencies:
 

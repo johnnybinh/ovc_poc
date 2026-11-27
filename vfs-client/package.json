@@ -1,5 +1,5 @@
 {
-  "name": "ovc-cli",
+  "name": "vfs-client",
   "private": true,
   "type": "module",
   "bin": {

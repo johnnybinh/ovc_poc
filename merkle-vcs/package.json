@@ -1,5 +1,5 @@
 {
-  "name": "ovc-cli",
+  "name": "merkle-vcs",
   "module": "src/cli/index.ts",
   "type": "module",
   "private": true,

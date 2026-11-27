@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "ovc-mock-server",
+      "name": "vfs-mock-server",
       "devDependencies": {
         "@types/bun": "^1.4.5",
       },
