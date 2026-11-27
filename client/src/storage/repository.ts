@@ -4,6 +4,7 @@ import { diffTrees, type Change } from "../core/diff.ts";
 import { isHash, sha256 } from "../core/hash.ts";
 import { DEFAULT_IGNORE, loadIgnore, type IsIgnored } from "../core/ignore.ts";
 import { buildTree, FILE_MODE, flattenTree, listFiles, type Trees, type WorkFile } from "../core/merkle.ts";
+import { planUpdate, type Update } from "../core/update.ts";
 import { compareStrings } from "../core/util.ts";
 import { Index } from "./index.ts";
 import {
@@ -17,6 +18,7 @@ import {
   writeTree,
   type Commit,
 } from "./objects.ts";
+import { hasAncestor } from "./sync.ts";
 
 const exists = (p: string) => stat(p).then(() => true, () => false);
 
@@ -33,6 +35,13 @@ type RepoConfig = { version?: number; author?: string; remotes?: Record<string, 
 /** Lists a working copy's non-ignored files, keyed by repo-relative path. */
 export type FileLister = (isIgnored: IsIgnored) => Promise<Map<string, WorkFile>>;
 
+/** Changes a mount's working copy. Plain folders write to disk instead. */
+export type Applier = (update: Update) => Promise<void>;
+
+export type PullResult =
+  | { status: "up-to-date" | "ahead" }
+  | { status: "fast-forward"; from: string | null; to: string; changes: Change[]; update: Update };
+
 const hashFile = async (f: WorkFile) => f.hash ?? sha256(await Bun.file(f.path).bytes());
 
 /**
@@ -48,6 +57,7 @@ export class Repository {
     readonly root: string,
     ovc = join(root, ".ovc"),
     private readonly lister?: FileLister,
+    private readonly applier?: Applier,
   ) {
     this.ovc = ovc;
     this.indexPath = join(this.ovc, "index");
@@ -308,6 +318,67 @@ export class Repository {
     return diffTrees(await this.headTree(), work.hash, this.loader(work.trees));
   }
 
+  /**
+   * Moves the current branch forward to `target`, a commit whose trees are already stored.
+   * Only files that differ between the two commits are touched, found by walking both Merkle
+   * trees and skipping identical subtrees. Refuses to overwrite uncommitted changes, and
+   * refuses when the local branch has commits `target` doesn't (that needs a merge).
+   * A plain folder downloads the changed files' contents with `fetchBlobs`; a mount doesn't need to.
+   */
+  async pullTo(target: string, fetchBlobs?: (hashes: string[]) => Promise<unknown>): Promise<PullResult> {
+    const head = await this.headCommit();
+    if (head === target) return { status: "up-to-date" };
+    if (head && (await hasAncestor(this.ovc, head, target))) return { status: "ahead" };
+    if (!(await hasAncestor(this.ovc, target, head))) {
+      throw new Error("local and remote commits have diverged; merging is not supported yet");
+    }
+
+    const headTree = await this.headTree();
+    const targetTree = (await readCommit(this.ovc, target)).treeHash;
+    const changes = await diffTrees(headTree, targetTree, this.loader());
+    const update = await planUpdate(headTree, targetTree, this.loader());
+
+    // only the files the pull touches need to be clean, like git
+    const { staged, unstaged, untracked } = await this.statusDetailed();
+    const touched = new Set([...update.deletes, ...update.writes.map((w) => w.path)]);
+    const dirty = [...staged, ...unstaged].map((c) => c.path).filter((p) => touched.has(p));
+    if (dirty.length) {
+      throw new Error(`pull would overwrite local changes in: ${dirty.join(", ")}\ncommit them first`);
+    }
+    const clobbered = untracked.filter((p) => touched.has(p));
+    if (clobbered.length) throw new Error(`pull would overwrite untracked files: ${clobbered.join(", ")}`);
+
+    if (this.applier) {
+      await this.applier(update); // a mount: the daemon swaps tree nodes, content downloads on open
+    } else {
+      await fetchBlobs?.(update.writes.map((w) => w.hash)); // only the changed files' contents
+      for (const p of update.deletes) await rm(join(this.root, p), { force: true });
+      for (const w of update.writes) {
+        const p = join(this.root, w.path);
+        await rm(p, { recursive: true, force: true }); // a directory may stand where the file goes
+        await mkdir(dirname(p), { recursive: true });
+        await Bun.write(p, await readBlob(this.ovc, w.hash));
+        await chmod(p, w.mode & 0o777);
+      }
+    }
+
+    // index entries for untouched files stay; only the pulled ones change
+    const index = await this.getIndex();
+    for (const p of update.deletes) index.delete(p);
+    for (const w of update.writes) index.set({ path: w.path, hash: w.hash, size: w.size, mtime: Date.now(), mode: w.mode });
+    await index.save();
+    await this.moveHead(target);
+    return { status: "fast-forward", from: head, to: target, changes, update };
+  }
+
+  /** Points the current branch (or a detached HEAD) at `commit`. */
+  private async moveHead(commit: string) {
+    if (isHash(await this.readHead())) return this.writeHead(commit);
+    const ref = await this.headRef();
+    await mkdir(dirname(ref), { recursive: true });
+    await writeAtomic(ref, commit + "\n");
+  }
+
   // ---------------------------------------------------------------- config
 
   private configPath() {
@@ -364,13 +435,7 @@ export class Repository {
       timestamp: Date.now(),
     };
     const hash = await writeCommit(this.ovc, commit);
-    if (isHash(await this.readHead())) {
-      await this.writeHead(hash);
-    } else {
-      const ref = await this.headRef();
-      await mkdir(dirname(ref), { recursive: true });
-      await writeAtomic(ref, hash + "\n");
-    }
+    await this.moveHead(hash);
     return hash;
   }
 

@@ -3,9 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../src/index.ts";
-import { readCommit, readTree } from "../../client/src/storage/objects.ts";
+import { hasObject, readCommit, readTree } from "../../client/src/storage/objects.ts";
 import { Repository } from "../../client/src/storage/repository.ts";
-import { push } from "../../client/src/storage/sync.ts";
+import { collectReachableObjects, push } from "../../client/src/storage/sync.ts";
 
 test("push: transfers missing Merkle objects and updates remote ref", async () => {
   const serverDir = await mkdtemp(join(tmpdir(), "ovc-server-"));
@@ -68,6 +68,28 @@ test("push: transfers missing Merkle objects and updates remote ref", async () =
       expect(await serverRepo.headCommit()).toBe(c2);
     } finally {
       await rm(otherDir, { recursive: true, force: true });
+    }
+  } finally {
+    server.stop();
+    await rm(serverDir, { recursive: true, force: true });
+    await rm(clientDir, { recursive: true, force: true });
+  }
+});
+
+test("push uploads every level of nested folders", async () => {
+  const serverDir = await mkdtemp(join(tmpdir(), "ovc-server-"));
+  const clientDir = await mkdtemp(join(tmpdir(), "ovc-client-"));
+  const serverRepo = await Repository.init(serverDir);
+  const server = createServer(serverDir, 0);
+  try {
+    const clientRepo = await Repository.init(clientDir);
+    await Bun.write(join(clientDir, "a/b/c/deep.txt"), "deep");
+    await clientRepo.add(["."]);
+    await clientRepo.commit("nested");
+    await push(clientRepo, `http://localhost:${server.port}`, "main");
+    // every object the commit reaches must exist on the server
+    for (const h of await collectReachableObjects(clientRepo, (await clientRepo.headCommit())!)) {
+      expect(await hasObject(serverRepo.ovc, h)).toBe(true);
     }
   } finally {
     server.stop();

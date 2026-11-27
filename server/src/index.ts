@@ -10,6 +10,7 @@ import {
   type Commit,
 } from "../../client/src/storage/objects.ts";
 import { Repository } from "../../client/src/storage/repository.ts";
+import { hasAncestor } from "../../client/src/storage/sync.ts";
 import { childPath } from "../../client/src/core/util.ts";
 import { HTML_DASHBOARD } from "./dashboard.ts";
 
@@ -230,14 +231,6 @@ async function uploadObjects({ cwd, req }: Ctx) {
   return Response.json({ success: true, count: objects.length });
 }
 
-/** True when `ancestor` is null (empty branch) or is `commit` or one of its parents. */
-async function hasAncestor(repo: Repository, commit: string, ancestor: string | null): Promise<boolean> {
-  for (let h: string | null = commit; h; h = (await readCommit(repo.ovc, h)).parent) {
-    if (h === ancestor) return true;
-  }
-  return ancestor === null;
-}
-
 async function updateRef({ cwd, req }: Ctx) {
   const repo = await Repository.find(cwd);
   const { branch, commit, expectedOldCommit } = (await req.json()) as {
@@ -251,7 +244,7 @@ async function updateRef({ cwd, req }: Ctx) {
   // only fast-forwards: the server's commit must be in the pushed history, or its commits would be lost
   // shortcut: read-then-write isn't atomic, two pushes in the same instant can still race
   const current = await repo.readBranch(branch);
-  if ((expectedOldCommit ?? null) !== current || !(await hasAncestor(repo, commit, current))) {
+  if ((expectedOldCommit ?? null) !== current || !(await hasAncestor(repo.ovc, commit, current))) {
     return Response.json({ error: `${branch} has new commits on the server; fetch them first` }, { status: 409 });
   }
   await writeAtomic(repo.branchPath(branch), commit + "\n");

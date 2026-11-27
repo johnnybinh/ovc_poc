@@ -87,6 +87,12 @@ async function handle(req: Request): Promise<Response> {
       if (!mount) return { ok: false, error: `not mounted: ${req.mountpoint}` };
       return { ok: true, files: mount.checkout.workingFiles() };
     }
+    case "update": {
+      const mount = mounts.get(req.mountpoint);
+      if (!mount) return { ok: false, error: `not mounted: ${req.mountpoint}` };
+      mount.checkout.applyUpdate(req.update);
+      return { ok: true };
+    }
     case "unmount":
       return handleUnmount(req.mountpoint);
     case "status":

@@ -11,7 +11,7 @@ import type { TreeEntry } from "../core/remote-client.ts";
 import { childPath } from "../core/util.ts";
 import { readCommit, writeAtomic } from "../storage/objects.ts";
 import { Repository } from "../storage/repository.ts";
-import { fetchHistory, push } from "../storage/sync.ts";
+import { fetchBlobs, fetchHistory, push } from "../storage/sync.ts";
 
 const USAGE = `usage: ovc <command>
 
@@ -32,7 +32,8 @@ version control (inside a mount, or in a plain folder after ovc init):
   branch [<name>]          list branches or create a new branch
   checkout [-b] <target>   switch to a branch or restore a commit (plain folders only)
   remote add <name> <url>  add a remote repository server
-  push [<remote>] [<branch>] push commits and Merkle objects to remote`;
+  push [<remote>] [<branch>] push commits and Merkle objects to remote
+  pull [<remote>] [<branch>] fetch new commits and update only the files that changed`;
 
 const color = {
   bold: (s: string) => `\x1b[1m${s}\x1b[0m`,
@@ -104,17 +105,25 @@ async function mountOf(cwd: string): Promise<string | null> {
 
 /** A mount's repository. Its files come from the daemon, so files nobody opened are never read. */
 function mountRepo(mountpoint: string): Repository {
-  return new Repository(mountpoint, repoDir(mountpoint), async (isIgnored) => {
-    const res = await send({ cmd: "files", mountpoint });
-    if (!res.ok) throw new Error(res.error);
-    const files = new Map<string, WorkFile>();
-    for (const f of res.files ?? []) {
-      if (!ignoredPath(isIgnored, f.repoPath)) {
-        files.set(f.repoPath, { path: f.path, size: f.size, mode: fileMode(f.mode), hash: f.hash });
+  return new Repository(
+    mountpoint,
+    repoDir(mountpoint),
+    async (isIgnored) => {
+      const res = await send({ cmd: "files", mountpoint });
+      if (!res.ok) throw new Error(res.error);
+      const files = new Map<string, WorkFile>();
+      for (const f of res.files ?? []) {
+        if (!ignoredPath(isIgnored, f.repoPath)) {
+          files.set(f.repoPath, { path: f.path, size: f.size, mode: fileMode(f.mode), hash: f.hash });
+        }
       }
-    }
-    return files;
-  });
+      return files;
+    },
+    async (update) => {
+      const res = await send({ cmd: "update", mountpoint, update });
+      if (!res.ok) throw new Error(res.error);
+    },
+  );
 }
 
 /** The repository for `cwd`: the mount it's in, otherwise the nearest plain folder with `.ovc`. */
@@ -346,6 +355,22 @@ const commands: Record<string, Command> = {
     if (sub !== "add" || !name || !url) throw new Error("usage: ovc remote add <name> <url>");
     await repo.setRemote(name, url);
     console.log(`Added remote '${name}': ${url}`);
+    return 0;
+  },
+
+  async pull([remoteName = "origin", branchName], cwd) {
+    const repo = await openRepo(cwd);
+    const remoteUrl = await repo.getRemote(remoteName);
+    if (!remoteUrl) throw new Error(`fatal: no remote '${remoteName}' (run 'ovc remote add <name> <url>')`);
+    const branch = branchName || (await repo.currentBranch()) || "main";
+    const target = await fetchHistory(repo, remoteUrl, branch);
+    const res = await repo.pullTo(target, (hashes) => fetchBlobs(repo, remoteUrl, hashes));
+    if (res.status === "up-to-date") console.log("Already up to date.");
+    else if (res.status === "ahead") console.log("Your branch is ahead of the remote; nothing to pull.");
+    if (res.status !== "fast-forward") return 0;
+    console.log(`Updating ${res.from?.slice(0, 7) ?? "(empty)"}..${res.to.slice(0, 7)}`);
+    printChanges(res.changes);
+    console.log(`${res.changes.length} file(s) changed`);
     return 0;
   },
 

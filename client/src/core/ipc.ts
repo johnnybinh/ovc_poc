@@ -3,6 +3,7 @@ import { homedir } from "os";
 import { join } from "path";
 import type { MountFile } from "./checkout.ts";
 import type { TreeEntry } from "./remote-client.ts";
+import type { Update } from "./update.ts";
 
 export const OVC_DIR = join(homedir(), ".ovc");
 export const SOCK_PATH = join(OVC_DIR, "daemon.sock");
@@ -17,6 +18,7 @@ export type Request =
   // entries: the commit's files, used only when the mountpoint has no saved tree yet
   | { cmd: "mount"; remote: string; mountpoint: string; entries?: TreeEntry[] }
   | { cmd: "files"; mountpoint: string }
+  | { cmd: "update"; mountpoint: string; update: Update }
   | { cmd: "unmount"; mountpoint: string }
   | { cmd: "status" }
   | { cmd: "shutdown" };

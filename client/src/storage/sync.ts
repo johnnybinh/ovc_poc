@@ -3,6 +3,14 @@ import { treeHash, type Entry } from "../core/merkle.ts";
 import { hasObject, readCommit, readCompressed, readTree, writeRaw, type Commit } from "./objects.ts";
 import type { Repository } from "./repository.ts";
 
+/** True when `ancestor` is null (empty branch) or is `commit` or one of its parents. */
+export async function hasAncestor(ovc: string, commit: string, ancestor: string | null): Promise<boolean> {
+  for (let h: string | null = commit; h; h = (await readCommit(ovc, h)).parent) {
+    if (h === ancestor) return true;
+  }
+  return ancestor === null;
+}
+
 /** Every commit, tree and blob reachable from `commitHash`, stopping at `stopAtCommit`. */
 export async function collectReachableObjects(
   repo: Repository,
@@ -15,9 +23,9 @@ export async function collectReachableObjects(
     if (hashes.has(treeHash)) return;
     hashes.add(treeHash);
     for (const e of await readTree(repo.ovc, treeHash)) {
-      if (hashes.has(e.hash)) continue;
-      hashes.add(e.hash);
+      // walkTree adds a subtree itself; adding it here first made it return before reading it
       if (e.type === "tree") await walkTree(e.hash);
+      else hashes.add(e.hash);
     }
   }
 
@@ -92,6 +100,22 @@ export async function push(
  * Downloads `branch`'s commits and trees from the remote, but no blobs: a mount fetches file
  * contents lazily (like git's `--filter=blob:none`). Returns the commit the branch points to.
  */
+/** Downloads the blobs in `hashes` that aren't stored yet, checking each against its hash. */
+export async function fetchBlobs(repo: Repository, remoteUrl: string, hashes: string[]): Promise<number> {
+  const base = remoteUrl.replace(/\/+$/, "");
+  let fetched = 0;
+  for (const hash of new Set(hashes)) {
+    if (await hasObject(repo.ovc, hash)) continue;
+    const res = await fetch(`${base}/api/objects/${hash}`);
+    if (!res.ok) throw new Error(`fetching blob ${hash} failed: HTTP ${res.status}`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (sha256(bytes) !== hash) throw new Error(`blob ${hash} does not match its hash`);
+    await writeRaw(repo.ovc, hash, bytes);
+    fetched++;
+  }
+  return fetched;
+}
+
 export async function fetchHistory(repo: Repository, remoteUrl: string, branch = "main"): Promise<string> {
   const base = remoteUrl.replace(/\/+$/, "");
   const refRes = await fetch(`${base}/api/sync/ref?branch=${encodeURIComponent(branch)}`);

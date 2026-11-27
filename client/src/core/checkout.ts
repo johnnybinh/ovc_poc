@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import { join } from "path";
 import type { TreeEntry } from "./remote-client.ts";
 import type { BlobStore } from "./store.ts";
+import type { Update } from "./update.ts";
 
 // Platform-independent filesystem state for one mount. Channels (FUSE today,
 // NFS/ProjFS later) translate OS requests into calls on Checkout.
@@ -107,17 +108,7 @@ export class Checkout {
     for (const e of entries) {
       const parts = split(e.path);
       const name = parts.pop()!;
-      let dir = this.root;
-      for (const part of parts) {
-        let child = dir.children.get(part);
-        if (!child) {
-          child = this.newDir(0o040755);
-          dir.children.set(part, child);
-        }
-        if (child.kind !== "dir") throw new FsError("ENOTDIR");
-        dir = child;
-      }
-      dir.children.set(name, {
+      this.dirFor(parts).children.set(name, {
         kind: "file",
         id: this.nextId++,
         mode: e.mode,
@@ -262,6 +253,62 @@ export class Checkout {
     destDir.children.set(destName, node);
     this.save();
     if (existing?.kind === "file") rmSync(this.overlayPath(existing), { force: true });
+  }
+
+  /**
+   * Applies a pull: removes and replaces files. Replaced files go back to "on server only",
+   * so their new content downloads the first time something opens them.
+   */
+  applyUpdate(update: Update) {
+    try {
+      for (const path of update.deletes) {
+        const [dir, name] = this.parentOf(path);
+        const node = dir.children.get(name);
+        if (node?.kind !== "file") continue; // already gone
+        dir.children.delete(name);
+        rmSync(this.overlayPath(node), { force: true });
+        this.pruneEmptyDirs(path);
+      }
+      for (const w of update.writes) {
+        const parts = split(w.path);
+        const name = parts.pop()!;
+        const dir = this.dirFor(parts);
+        const existing = dir.children.get(name);
+        if (existing?.kind === "dir") throw new FsError("EISDIR");
+        const fields = { mode: w.mode, size: w.size, blobId: w.hash, materialized: false, mtime: new Date() };
+        if (existing) {
+          rmSync(this.overlayPath(existing), { force: true });
+          Object.assign(existing, fields);
+        } else {
+          dir.children.set(name, { kind: "file", id: this.nextId++, ...fields });
+        }
+      }
+    } finally {
+      this.save(); // also after a failure, so the saved tree matches the overlay files already removed
+    }
+  }
+
+  /** Removes directories left empty above `path`; trees don't record empty directories. */
+  private pruneEmptyDirs(path: string) {
+    const parts = split(path);
+    for (parts.pop(); parts.length; parts.pop()) {
+      const [parent, name] = this.parentOf(parts.join("/"));
+      const node = parent.children.get(name);
+      if (node?.kind !== "dir" || node.children.size > 0) return;
+      parent.children.delete(name);
+    }
+  }
+
+  /** The directory at `parts`, creating missing ones. */
+  private dirFor(parts: string[]): DirNode {
+    let dir = this.root;
+    for (const part of parts) {
+      let child = dir.children.get(part);
+      if (!child) dir.children.set(part, (child = this.newDir(0o040755)));
+      if (child.kind !== "dir") throw new FsError("ENOTDIR");
+      dir = child;
+    }
+    return dir;
   }
 
   private parentOf(path: string): [DirNode, string] {
