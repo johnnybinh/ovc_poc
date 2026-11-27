@@ -1,19 +1,50 @@
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
-import { isHash, sha256 } from "../core/hash.ts";
-import { DEFAULT_IGNORE, loadIgnore } from "../core/ignore.ts";
-import { buildTree, type Entry, type Trees } from "../core/merkle.ts";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { diffTrees, type Change } from "../core/diff.ts";
-import { hasObject, readBlob, readCommit, readTree, writeBlob, writeCommit, writeTree, type Commit } from "./objects.ts";
-import { Index, type IndexEntry } from "./index.ts";
+import { isHash, sha256 } from "../core/hash.ts";
+import { DEFAULT_IGNORE, loadIgnore, type IsIgnored } from "../core/ignore.ts";
+import { buildTree, flattenTree, type Trees } from "../core/merkle.ts";
+import { childPath, compareStrings } from "../core/util.ts";
+import { Index } from "./index.ts";
+import {
+  hasObject,
+  readBlob,
+  readCommit,
+  readTree,
+  writeAtomic,
+  writeBlob,
+  writeCommit,
+  writeTree,
+  type Commit,
+} from "./objects.ts";
 
 const exists = (p: string) => stat(p).then(() => true, () => false);
+
+const BRANCH_REF = /^ref: refs\/heads\/([\w.\-/]+)$/;
 
 export type StatusResult = {
   staged: Change[];
   unstaged: Change[];
   untracked: string[];
 };
+
+type RepoConfig = { version?: number; author?: string; remotes?: Record<string, string> };
+
+/** Visits every non-ignored regular file under `dir`; unreadable dirs are skipped. */
+async function walkFiles(
+  dir: string,
+  rel: string,
+  isIgnored: IsIgnored,
+  onFile: (fullPath: string, relPath: string) => Promise<void>,
+): Promise<void> {
+  for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const full = join(dir, e.name);
+    const relPath = childPath(rel, e.name);
+    if (isIgnored(relPath, e.name)) continue;
+    if (e.isDirectory()) await walkFiles(full, relPath, isIgnored, onFile);
+    else if (e.isFile()) await onFile(full, relPath);
+  }
+}
 
 export class Repository {
   readonly ovc: string;
@@ -29,7 +60,7 @@ export class Repository {
     if (await exists(repo.ovc)) throw new Error(`repository already exists at ${repo.ovc}`);
     await mkdir(join(repo.ovc, "objects"), { recursive: true });
     await mkdir(join(repo.ovc, "refs", "heads"), { recursive: true });
-    await Bun.write(join(repo.ovc, "HEAD"), "ref: refs/heads/main\n");
+    await repo.writeHead("ref: refs/heads/main");
     await Bun.write(join(repo.ovc, "config.json"), JSON.stringify({ version: 1 }, null, 2) + "\n");
     await Bun.write(join(repo.ovc, "ignore"), DEFAULT_IGNORE);
     return repo;
@@ -43,21 +74,46 @@ export class Repository {
     }
   }
 
-  async getIndex(): Promise<Index> {
+  getIndex(): Promise<Index> {
     return Index.load(this.indexPath);
+  }
+
+  // ---------------------------------------------------------------- HEAD & refs
+
+  private async readHead(): Promise<string> {
+    return (await Bun.file(join(this.ovc, "HEAD")).text()).trim();
+  }
+
+  private writeHead(value: string) {
+    return Bun.write(join(this.ovc, "HEAD"), value + "\n");
+  }
+
+  /** Path of a branch file, e.g. .ovc/refs/heads/main. */
+  branchPath(name: string): string {
+    return join(this.ovc, "refs", "heads", name);
+  }
+
+  /** Commit a branch points to, or null if the branch doesn't exist. */
+  async readBranch(name: string): Promise<string | null> {
+    const file = Bun.file(this.branchPath(name));
+    return (await file.exists()) ? (await file.text()).trim() : null;
   }
 
   /** Path of the branch file HEAD points to, e.g. .ovc/refs/heads/main. */
   async headRef(): Promise<string> {
-    const head = (await Bun.file(join(this.ovc, "HEAD")).text()).trim();
-    const m = /^ref: (refs\/heads\/[\w.\-/]+)$/.exec(head);
+    const head = await this.readHead();
+    const m = BRANCH_REF.exec(head);
     if (!m || m[1]!.includes("..")) throw new Error(`unsupported HEAD: ${head}`);
-    return join(this.ovc, m[1]!);
+    return this.branchPath(m[1]!);
+  }
+
+  async currentBranch(): Promise<string | null> {
+    return BRANCH_REF.exec(await this.readHead())?.[1] ?? null;
   }
 
   async headCommit(): Promise<string | null> {
-    const headText = (await Bun.file(join(this.ovc, "HEAD")).text()).trim();
-    if (isHash(headText)) return headText;
+    const head = await this.readHead();
+    if (isHash(head)) return head; // detached
     const file = Bun.file(await this.headRef());
     if (!(await file.exists())) return null;
     const hash = (await file.text()).trim();
@@ -65,30 +121,20 @@ export class Repository {
     return hash;
   }
 
-  async restoreTree(treeHash: string, dir = this.root): Promise<void> {
-    const entries = await readTree(this.ovc, treeHash);
-    for (const e of entries) {
-      const p = join(dir, e.name);
-      if (e.type === "tree") {
-        await mkdir(p, { recursive: true });
-        await this.restoreTree(e.hash, p);
-      } else {
-        const bytes = await readBlob(this.ovc, e.hash);
-        await Bun.write(p, bytes);
-      }
-    }
+  async headTree(): Promise<string | null> {
+    const c = await this.headCommit();
+    return c ? (await readCommit(this.ovc, c)).treeHash : null;
   }
 
-  async currentBranch(): Promise<string | null> {
-    const head = (await Bun.file(join(this.ovc, "HEAD")).text()).trim();
-    const m = /^ref: refs\/heads\/([\w.\-/]+)$/.exec(head);
-    return m ? m[1]! : null;
+  /** Root tree of a revision (branch, hash, prefix or HEAD). */
+  async treeOf(rev: string): Promise<string> {
+    return (await readCommit(this.ovc, await this.resolve(rev))).treeHash;
   }
 
   async listBranches(): Promise<{ current: string | null; branches: string[] }> {
     const current = await this.currentBranch();
-    const headsDir = join(this.ovc, "refs", "heads");
-    const entries = await readdir(headsDir, { recursive: true, withFileTypes: true }).catch(() => []);
+    const entries = await readdir(join(this.ovc, "refs", "heads"), { recursive: true, withFileTypes: true })
+      .catch(() => []);
     const branches = entries
       .filter((e) => e.isFile() && !e.name.startsWith("."))
       .map((e) => e.name)
@@ -96,93 +142,18 @@ export class Repository {
     return { current, branches };
   }
 
-  async checkout(target: string, createNew = false): Promise<{ branch: string | null; commit: string }> {
-    const detailed = await this.statusDetailed();
-    if (detailed.staged.length > 0 || detailed.unstaged.length > 0) {
-      throw new Error("cannot checkout with unstaged changes. Please commit first.");
-    }
-
-    let targetCommitHash: string;
-    let branchName: string | null = null;
-
-    if (createNew) {
-      const branchPath = join(this.ovc, "refs", "heads", target);
-      if (await Bun.file(branchPath).exists()) {
-        throw new Error(`fatal: a branch named '${target}' already exists`);
-      }
-      const cur = await this.headCommit();
-      if (!cur) throw new Error("fatal: cannot create branch on empty repository without commits");
-      await mkdir(dirname(branchPath), { recursive: true });
-      await Bun.write(branchPath, cur + "\n");
-      targetCommitHash = cur;
-      branchName = target;
-    } else {
-      const branchPath = join(this.ovc, "refs", "heads", target);
-      if (await Bun.file(branchPath).exists()) {
-        targetCommitHash = (await Bun.file(branchPath).text()).trim();
-        branchName = target;
-      } else {
-        targetCommitHash = await this.resolve(target);
-      }
-    }
-
-    const targetCommit = await readCommit(this.ovc, targetCommitHash);
-    const curHeadTree = await this.headTree();
-    if (curHeadTree && curHeadTree !== targetCommit.treeHash) {
-      const diff = await diffTrees(curHeadTree, targetCommit.treeHash, this.loader());
-      for (const d of diff) {
-        if (d.status === "DELETED") {
-          await rm(join(this.root, d.path), { force: true, recursive: true });
-        }
-      }
-    }
-
-    await this.restoreTree(targetCommit.treeHash);
-    await this.resetIndexToTree(targetCommit.treeHash);
-
-    if (branchName) {
-      await Bun.write(join(this.ovc, "HEAD"), `ref: refs/heads/${branchName}\n`);
-    } else {
-      await Bun.write(join(this.ovc, "HEAD"), targetCommitHash + "\n");
-    }
-
-    return { branch: branchName, commit: targetCommitHash };
+  /** Creates a branch at the current HEAD commit. */
+  async createBranch(name: string): Promise<string> {
+    const path = this.branchPath(name);
+    if (await Bun.file(path).exists()) throw new Error(`fatal: a branch named '${name}' already exists`);
+    const cur = await this.headCommit();
+    if (!cur) throw new Error("fatal: cannot create branch on empty repository without commits");
+    await mkdir(dirname(path), { recursive: true });
+    await Bun.write(path, cur + "\n");
+    return cur;
   }
 
-  async resetIndexToTree(treeHash: string | null): Promise<void> {
-    const index = await this.getIndex();
-    index.clear();
-    if (!treeHash) {
-      await index.save();
-      return;
-    }
-
-    const loader = this.loader();
-    async function walk(h: string, prefix = "") {
-      const entries = await loader(h);
-      for (const e of entries) {
-        const fullP = prefix ? `${prefix}/${e.name}` : e.name;
-        if (e.type === "tree") {
-          await walk(e.hash, fullP);
-        } else {
-          index.set({
-            path: fullP,
-            hash: e.hash,
-            size: e.size,
-            mtime: Date.now(),
-          });
-        }
-      }
-    }
-
-    await walk(treeHash);
-    await index.save();
-  }
-
-  async headTree(): Promise<string | null> {
-    const c = await this.headCommit();
-    return c ? (await readCommit(this.ovc, c)).treeHash : null;
-  }
+  // ---------------------------------------------------------------- trees
 
   async workingTree(store = false) {
     const onBlob = store ? (h: string, b: Uint8Array<ArrayBuffer>) => writeBlob(this.ovc, h, b) : undefined;
@@ -196,211 +167,196 @@ export class Repository {
     return async (hash: string) => trees.get(hash) ?? readTree(this.ovc, hash);
   }
 
-  /**
-   * Stage one or more paths (files or directories).
-   * Supports relative paths and cwd resolution.
-   */
+  /** Writes every file of `treeHash` into `dir` (does not delete extra files). */
+  async restoreTree(treeHash: string, dir = this.root): Promise<void> {
+    for (const e of await readTree(this.ovc, treeHash)) {
+      const p = join(dir, e.name);
+      if (e.type === "tree") {
+        await mkdir(p, { recursive: true });
+        await this.restoreTree(e.hash, p);
+      } else {
+        await Bun.write(p, await readBlob(this.ovc, e.hash));
+      }
+    }
+  }
+
+  async resetIndexToTree(treeHash: string | null): Promise<void> {
+    const index = await this.getIndex();
+    index.clear();
+    if (treeHash) {
+      for (const [path, e] of await flattenTree(treeHash, this.loader())) {
+        if (e.type === "blob") index.set({ path, hash: e.hash, size: e.size, mtime: Date.now() });
+      }
+    }
+    await index.save();
+  }
+
+  // ---------------------------------------------------------------- working copy
+
+  async checkout(target: string, createNew = false): Promise<{ branch: string | null; commit: string }> {
+    const { staged, unstaged } = await this.statusDetailed();
+    if (staged.length > 0 || unstaged.length > 0) {
+      throw new Error("cannot checkout with unstaged changes. Please commit first.");
+    }
+
+    let commit: string;
+    let branch: string | null = null;
+    if (createNew) {
+      commit = await this.createBranch(target);
+      branch = target;
+    } else {
+      const branchCommit = await this.readBranch(target);
+      if (branchCommit !== null) {
+        commit = branchCommit;
+        branch = target;
+      } else {
+        commit = await this.resolve(target);
+      }
+    }
+
+    const targetTree = (await readCommit(this.ovc, commit)).treeHash;
+    const curTree = await this.headTree();
+    if (curTree && curTree !== targetTree) {
+      for (const d of await diffTrees(curTree, targetTree, this.loader())) {
+        if (d.status === "DELETED") await rm(join(this.root, d.path), { force: true, recursive: true });
+      }
+    }
+
+    await this.restoreTree(targetTree);
+    await this.resetIndexToTree(targetTree);
+    await this.writeHead(branch ? `ref: refs/heads/${branch}` : commit);
+    return { branch, commit };
+  }
+
+  /** Stages files or directories (relative to `cwd`). Returns the paths whose index entry changed. */
   async add(paths: string[], cwd = this.root): Promise<string[]> {
     if (!paths.length) return [];
     const index = await this.getIndex();
     const isIgnored = await loadIgnore(this.root);
-    const addedPaths: string[] = [];
+    const changed: string[] = [];
 
-    const processFile = async (fullPath: string, relPath: string) => {
-      const fstat = await stat(fullPath).catch(() => null);
-      if (!fstat) {
-        if (index.delete(relPath)) {
-          addedPaths.push(relPath);
-        }
-        return;
-      }
-      if (fstat.isFile()) {
-        const bytes = await Bun.file(fullPath).bytes();
-        const hash = sha256(bytes);
-        await writeBlob(this.ovc, hash, bytes);
-        index.set({
-          path: relPath,
-          hash,
-          size: bytes.length,
-          mtime: fstat.mtimeMs,
-        });
-        addedPaths.push(relPath);
-      }
+    const unstage = (relPath: string) => {
+      if (index.delete(relPath)) changed.push(relPath);
     };
 
-    const processDir = async (fullDir: string, relDir: string) => {
-      const entries = await readdir(fullDir, { withFileTypes: true }).catch(() => []);
-      for (const e of entries) {
-        const full = join(fullDir, e.name);
-        const rel = relDir ? `${relDir}/${e.name}` : e.name;
-        if (isIgnored(rel, e.name)) continue;
-        if (e.isDirectory()) {
-          await processDir(full, rel);
-        } else if (e.isFile()) {
-          await processFile(full, rel);
-        }
-      }
+    const stageFile = async (fullPath: string, relPath: string) => {
+      const fstat = await stat(fullPath).catch(() => null);
+      if (!fstat) return unstage(relPath);
+      if (!fstat.isFile()) return;
+      const bytes = await Bun.file(fullPath).bytes();
+      const hash = sha256(bytes);
+      await writeBlob(this.ovc, hash, bytes);
+      index.set({ path: relPath, hash, size: bytes.length, mtime: fstat.mtimeMs });
+      changed.push(relPath);
     };
 
     for (const p of paths) {
       const absPath = resolve(cwd, p);
       const relPath = relative(this.root, absPath).replace(/\\/g, "/");
-
       if (relPath.startsWith("..") || relPath.startsWith("/")) {
         throw new Error(`path '${p}' is outside repository root`);
       }
 
       if (relPath === "" || relPath === ".") {
-        await processDir(this.root, "");
+        // whole repo: stage everything, then drop index entries whose file is gone
+        await walkFiles(this.root, "", isIgnored, stageFile);
         for (const entry of index.list()) {
-          const fileExists = await exists(join(this.root, entry.path));
-          if (!fileExists) {
-            index.delete(entry.path);
-            addedPaths.push(entry.path);
-          }
+          if (!(await exists(join(this.root, entry.path)))) unstage(entry.path);
         }
         continue;
       }
 
       const s = await stat(absPath).catch(() => null);
       if (!s) {
-        if (index.get(relPath)) {
-          index.delete(relPath);
-          addedPaths.push(relPath);
-        } else {
-          throw new Error(`pathspec '${p}' did not match any files`);
-        }
+        if (!index.get(relPath)) throw new Error(`pathspec '${p}' did not match any files`);
+        unstage(relPath);
       } else if (s.isDirectory()) {
-        await processDir(absPath, relPath);
-      } else if (s.isFile()) {
-        if (!isIgnored(relPath, absPath.split("/").pop()!)) {
-          await processFile(absPath, relPath);
-        }
+        await walkFiles(absPath, relPath, isIgnored, stageFile);
+      } else if (s.isFile() && !isIgnored(relPath, basename(absPath))) {
+        await stageFile(absPath, relPath);
       }
     }
 
     await index.save();
-    return addedPaths;
+    return changed;
   }
 
-  /**
-   * Detailed status comparing HEAD vs Index (staged),
-   * Index vs Working Tree (unstaged), and Untracked files.
-   */
+  /** HEAD vs index (staged), index vs working tree (unstaged), and files not in the index (untracked). */
   async statusDetailed(): Promise<StatusResult> {
-    const headTree = await this.headTree();
     const index = await this.getIndex();
-    const isIgnored = await loadIgnore(this.root);
-
-    // Staged: diff between HEAD tree and Index tree
     const stagedTree = index.buildTree();
-    const loader = this.loader(stagedTree.trees);
-    const staged = await diffTrees(headTree, stagedTree.hash, loader);
+    const staged = await diffTrees(await this.headTree(), stagedTree.hash, this.loader(stagedTree.trees));
 
-    // Working directory scan
-    const workingFiles = new Map<string, { size: number; mtime: number }>();
-    const scanDir = async (dir: string, rel: string) => {
-      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const e of entries) {
-        const full = join(dir, e.name);
-        const relPath = rel ? `${rel}/${e.name}` : e.name;
-        if (isIgnored(relPath, e.name)) continue;
-        if (e.isDirectory()) {
-          await scanDir(full, relPath);
-        } else if (e.isFile()) {
-          const s = await stat(full);
-          workingFiles.set(relPath, { size: s.size, mtime: s.mtimeMs });
-        }
-      }
-    };
-    await scanDir(this.root, "");
+    const working = new Map<string, { size: number }>();
+    await walkFiles(this.root, "", await loadIgnore(this.root), async (full, rel) => {
+      working.set(rel, { size: (await stat(full)).size });
+    });
 
     const unstaged: Change[] = [];
-    const untracked: string[] = [];
-
-    // Compare index entries against working files
     for (const ie of index.list()) {
-      const wf = workingFiles.get(ie.path);
+      const wf = working.get(ie.path);
       if (!wf) {
         unstaged.push({ path: ie.path, status: "DELETED" });
-      } else {
-        if (wf.size !== ie.size) {
-          unstaged.push({ path: ie.path, status: "MODIFIED" });
-        } else {
-          const bytes = await Bun.file(join(this.root, ie.path)).bytes();
-          const h = sha256(bytes);
-          if (h !== ie.hash) {
-            unstaged.push({ path: ie.path, status: "MODIFIED" });
-          }
-        }
+      } else if (wf.size !== ie.size || sha256(await Bun.file(join(this.root, ie.path)).bytes()) !== ie.hash) {
+        unstaged.push({ path: ie.path, status: "MODIFIED" });
       }
     }
+    const untracked = [...working.keys()].filter((p) => !index.get(p));
 
-    // Working files not in index
-    for (const [wp] of workingFiles) {
-      if (!index.get(wp)) {
-        untracked.push(wp);
-      }
-    }
-
-    unstaged.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    unstaged.sort((a, b) => compareStrings(a.path, b.path));
     untracked.sort();
-
     return { staged, unstaged, untracked };
   }
 
-  /** Backwards compatible status list (all changes vs HEAD) */
+  /** All changes between HEAD and the working tree, ignoring the index. */
   async status(): Promise<Change[]> {
     const work = await this.workingTree();
     return diffTrees(await this.headTree(), work.hash, this.loader(work.trees));
   }
 
+  // ---------------------------------------------------------------- config
+
+  private configPath() {
+    return join(this.ovc, "config.json");
+  }
+
+  private readConfig(fallback: RepoConfig): Promise<RepoConfig> {
+    return Bun.file(this.configPath()).json().catch(() => fallback);
+  }
+
   async author(): Promise<string> {
     if (process.env.OVC_AUTHOR) return process.env.OVC_AUTHOR;
-    const cfg = await Bun.file(join(this.ovc, "config.json")).json().catch(() => ({}));
-    return cfg.author ?? "Unknown <unknown@localhost>";
+    return (await this.readConfig({})).author ?? "Unknown <unknown@localhost>";
   }
 
   async getRemote(name = "origin"): Promise<string | null> {
-    const cfg = await Bun.file(join(this.ovc, "config.json")).json().catch(() => ({}));
-    return cfg.remotes?.[name] ?? null;
+    return (await this.readConfig({})).remotes?.[name] ?? null;
   }
 
   async setRemote(name: string, url: string): Promise<void> {
-    const p = join(this.ovc, "config.json");
-    const cfg = await Bun.file(p).json().catch(() => ({ version: 1 }));
-    cfg.remotes = cfg.remotes || {};
-    cfg.remotes[name] = url;
-    await Bun.write(p, JSON.stringify(cfg, null, 2) + "\n");
+    const cfg = await this.readConfig({ version: 1 });
+    cfg.remotes = { ...cfg.remotes, [name]: url };
+    await Bun.write(this.configPath(), JSON.stringify(cfg, null, 2) + "\n");
   }
 
+  // ---------------------------------------------------------------- history
+
   /**
-   * Commit staged changes.
-   * If index has never been created or staged changes exist, commit that tree.
-   * If index exists but nothing is staged, return null (nothing staged to commit).
+   * Commits the staged tree. With no index file yet, snapshots the whole working tree
+   * and creates the index from it. Returns null when the tree equals HEAD's.
    */
   async commit(message: string): Promise<string | null> {
     const parent = await this.headCommit();
     const parentTree = await this.headTree();
 
-    const indexFileExists = await Bun.file(this.indexPath).exists();
     let treeHash: string;
-    let treesMap: Trees;
-
-    if (!indexFileExists) {
-      // Auto-fallback: snapshot whole working tree and initialize index
-      const work = await this.workingTree(true);
-      treeHash = work.hash;
-      treesMap = work.trees;
+    if (!(await Bun.file(this.indexPath).exists())) {
+      treeHash = (await this.workingTree(true)).hash;
       await this.resetIndexToTree(treeHash);
     } else {
-      const index = await this.getIndex();
-      const built = index.buildTree();
+      const built = (await this.getIndex()).buildTree();
       treeHash = built.hash;
-      treesMap = built.trees;
-      for (const [h, entries] of treesMap) {
-        await writeTree(this.ovc, h, entries);
-      }
+      for (const [h, entries] of built.trees) await writeTree(this.ovc, h, entries);
     }
 
     if (treeHash === parentTree) return null;
@@ -414,14 +370,12 @@ export class Repository {
       timestamp: Date.now(),
     };
     const hash = await writeCommit(this.ovc, commit);
-    const headText = (await Bun.file(join(this.ovc, "HEAD")).text()).trim();
-    if (isHash(headText)) {
-      await Bun.write(join(this.ovc, "HEAD"), hash + "\n");
+    if (isHash(await this.readHead())) {
+      await this.writeHead(hash);
     } else {
       const ref = await this.headRef();
       await mkdir(dirname(ref), { recursive: true });
-      await Bun.write(`${ref}.tmp`, hash + "\n");
-      await rename(`${ref}.tmp`, ref);
+      await writeAtomic(ref, hash + "\n");
     }
     return hash;
   }
@@ -434,20 +388,16 @@ export class Repository {
     }
   }
 
-  /** Accepts a branch name, full hash, or unique prefix of a commit. */
+  /** Accepts HEAD, a branch name, a full hash, or a unique prefix of a commit in HEAD's history. */
   async resolve(rev: string): Promise<string> {
     if (rev === "HEAD") {
       const h = await this.headCommit();
       if (!h) throw new Error("no commits yet");
       return h;
     }
-    const branchFile = Bun.file(join(this.ovc, "refs", "heads", rev));
-    if (await branchFile.exists()) {
-      return (await branchFile.text()).trim();
-    }
-    if (isHash(rev) && (await hasObject(this.ovc, rev))) {
-      return rev;
-    }
+    const branchCommit = await this.readBranch(rev);
+    if (branchCommit !== null) return branchCommit;
+    if (isHash(rev) && (await hasObject(this.ovc, rev))) return rev;
     const hits: string[] = [];
     for await (const [h] of this.log()) if (h.startsWith(rev)) hits.push(h);
     if (hits.length !== 1) throw new Error(hits.length ? `ambiguous revision: ${rev}` : `unknown revision: ${rev}`);

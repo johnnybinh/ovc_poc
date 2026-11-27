@@ -1,5 +1,5 @@
 import { mkdir, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isHash, sha256 } from "../core/hash.ts";
 import type { Entry } from "../core/merkle.ts";
 
@@ -17,51 +17,59 @@ export const objPath = (ovc: string, hash: string) => {
   return join(ovc, "objects", hash.slice(0, 2), hash.slice(2));
 };
 
+/** Writes via a temp file + rename, so a crash never leaves a half-written file. */
+export async function writeAtomic(path: string, data: string | Uint8Array<ArrayBuffer>) {
+  const tmp = `${path}.tmp-${process.pid}-${Math.random()}`;
+  await Bun.write(tmp, data);
+  await rename(tmp, path);
+}
+
 export async function hasObject(ovc: string, hash: string): Promise<boolean> {
   return Bun.file(objPath(ovc, hash)).exists();
 }
 
-export async function readCompressed(ovc: string, hash: string): Promise<Uint8Array> {
+/** Reads the stored (deflated) bytes of an object. */
+export async function readCompressed(ovc: string, hash: string): Promise<Uint8Array<ArrayBuffer>> {
   const file = Bun.file(objPath(ovc, hash));
   if (!(await file.exists())) throw new Error(`object not found: ${hash}`);
   return file.bytes();
 }
 
+/** Stores already-deflated bytes under `hash`. Content-addressed, so existing objects are skipped. */
 export async function writeCompressed(ovc: string, hash: string, compressedBytes: Uint8Array<ArrayBuffer>) {
   const path = objPath(ovc, hash);
   if (await Bun.file(path).exists()) return;
-  await mkdir(join(path, ".."), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${Math.random()}`;
-  await Bun.write(tmp, compressedBytes);
-  await rename(tmp, path);
+  await mkdir(dirname(path), { recursive: true });
+  await writeAtomic(path, compressedBytes);
 }
 
-/** Writes deflated bytes under `hash`. Content-addressed, so existing objects are skipped. */
+/** Deflates and stores `bytes` under `hash`. */
 export async function writeRaw(ovc: string, hash: string, bytes: Uint8Array<ArrayBuffer>) {
-  const path = objPath(ovc, hash);
-  if (await Bun.file(path).exists()) return;
-  await mkdir(join(path, ".."), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}`;
-  await Bun.write(tmp, Bun.deflateSync(bytes));
-  await rename(tmp, path); // atomic, so a crash never leaves a half-written object
+  if (await hasObject(ovc, hash)) return;
+  await writeCompressed(ovc, hash, Bun.deflateSync(bytes));
 }
 
 export async function readRaw(ovc: string, hash: string): Promise<Uint8Array> {
-  const file = Bun.file(objPath(ovc, hash));
-  if (!(await file.exists())) throw new Error(`object not found: ${hash}`);
-  return Bun.inflateSync(await file.bytes());
+  return Bun.inflateSync(await readCompressed(ovc, hash));
 }
 
-export const writeBlob = (ovc: string, hash: string, bytes: Uint8Array<ArrayBuffer>) => writeRaw(ovc, hash, bytes);
+export const writeBlob = writeRaw;
 export const readBlob = readRaw;
 
+const writeJson = (ovc: string, hash: string, value: unknown) =>
+  writeRaw(ovc, hash, new TextEncoder().encode(JSON.stringify(value)));
+
+async function readTyped<T>(ovc: string, hash: string, type: string): Promise<T> {
+  const obj = JSON.parse(new TextDecoder().decode(await readRaw(ovc, hash)));
+  if (obj.type !== type) throw new Error(`not a ${type}: ${hash}`);
+  return obj;
+}
+
 export const writeTree = (ovc: string, hash: string, entries: Entry[]) =>
-  writeRaw(ovc, hash, new TextEncoder().encode(JSON.stringify({ type: "tree", entries })));
+  writeJson(ovc, hash, { type: "tree", entries });
 
 export async function readTree(ovc: string, hash: string): Promise<Entry[]> {
-  const obj = JSON.parse(new TextDecoder().decode(await readRaw(ovc, hash)));
-  if (obj.type !== "tree") throw new Error(`not a tree: ${hash}`);
-  return obj.entries;
+  return (await readTyped<{ entries: Entry[] }>(ovc, hash, "tree")).entries;
 }
 
 export async function writeCommit(ovc: string, commit: Commit): Promise<string> {
@@ -71,8 +79,4 @@ export async function writeCommit(ovc: string, commit: Commit): Promise<string> 
   return hash;
 }
 
-export async function readCommit(ovc: string, hash: string): Promise<Commit> {
-  const obj = JSON.parse(new TextDecoder().decode(await readRaw(ovc, hash)));
-  if (obj.type !== "commit") throw new Error(`not a commit: ${hash}`);
-  return obj;
-}
+export const readCommit = (ovc: string, hash: string) => readTyped<Commit>(ovc, hash, "commit");
