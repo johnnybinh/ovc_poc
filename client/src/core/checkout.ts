@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import type { TreeEntry } from "./remote-client.ts";
 import type { BlobStore } from "./store.ts";
@@ -198,6 +198,14 @@ export class Checkout {
     dir.children.set(name, file);
     this.save();
     return file;
+  }
+
+  /** Records a new modification time (materialized files also get it on their overlay file). */
+  setMtime(path: string, mtime: Date) {
+    const node = this.lookup(path);
+    node.mtime = mtime;
+    if (node.kind === "file" && node.materialized) utimesSync(this.overlayPath(node), mtime, mtime);
+    this.save();
   }
 
   mkdir(path: string, mode: number) {
