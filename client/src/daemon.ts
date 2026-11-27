@@ -10,6 +10,7 @@ import { BlobStore } from "./core/store.ts";
 import { Checkout } from "./core/checkout.ts";
 import { fuseOps } from "./channels/fuse.ts";
 import { macosOps, macosMountOptions } from "./channels/macos.ts";
+import { mountNfs, type NfsMount } from "./channels/nfs/index.ts";
 
 mkdirSync(OVC_DIR, { recursive: true });
 mkdirSync(CACHE_DIR, { recursive: true });
@@ -17,11 +18,13 @@ mkdirSync(CACHE_DIR, { recursive: true });
 interface Mount {
   remote: string;
   mountpoint: string;
-  fuse: Fuse;
+  fuse?: Fuse;
+  nfs?: NfsMount;
   checkout: Checkout;
 }
 
 const mounts = new Map<string, Mount>(); // key: mountpoint
+const MOUNT_TIMEOUT_MS = 15_000;
 
 // Mounts to bring back when the daemon starts. Shutdown leaves it alone; only `ovc rm` removes an entry.
 const MOUNTS_PATH = join(OVC_DIR, "mounts.json");
@@ -51,12 +54,31 @@ async function handleMount(remote: string, mountpoint: string, entries?: TreeEnt
     checkout.loadTree(entries);
   }
 
+  // experimental: OVC_CHANNEL=nfs mounts through the built-in NFS client (read-only for now)
+  if (process.env.OVC_CHANNEL === "nfs") {
+    try {
+      const nfs = await mountNfs(checkout, mountpoint);
+      mounts.set(mountpoint, { remote, mountpoint, nfs, checkout });
+      saveMounts();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
   const fuse =
     process.platform === "darwin"
       ? new Fuse(mountpoint, macosOps(checkout), macosMountOptions(mountpoint))
       : new Fuse(mountpoint, fuseOps(checkout), { force: true, mkdir: true });
   return new Promise((resolve) => {
+    // fuse-native never calls back when the native mount fails (seen with macFUSE/FSKit),
+    // so give up after a while instead of leaving `ovc clone` hanging.
+    const timer = setTimeout(
+      () => resolve({ ok: false, error: `mount timed out after ${MOUNT_TIMEOUT_MS / 1000}s (see daemon log / macFUSE setup)` }),
+      MOUNT_TIMEOUT_MS,
+    );
     fuse.mount((err) => {
+      clearTimeout(timer);
       if (err) return resolve({ ok: false, error: String(err) });
       mounts.set(mountpoint, { remote, mountpoint, fuse, checkout });
       saveMounts();
@@ -68,8 +90,19 @@ async function handleMount(remote: string, mountpoint: string, entries?: TreeEnt
 async function handleUnmount(mountpoint: string, forget = true): Promise<Response> {
   const mount = mounts.get(mountpoint);
   if (!mount) return { ok: false, error: `not mounted: ${mountpoint}` };
+  if (mount.nfs) {
+    try {
+      await mount.nfs.unmount();
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+    mounts.delete(mountpoint);
+    if (forget) saveMounts();
+    return { ok: true };
+  }
+  const fuse = mount.fuse!;
   return new Promise((resolve) => {
-    mount.fuse.unmount((err) => {
+    fuse.unmount((err) => {
       if (err) return resolve({ ok: false, error: String(err) });
       mounts.delete(mountpoint);
       if (forget) saveMounts();
