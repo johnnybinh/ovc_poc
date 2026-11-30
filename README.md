@@ -74,7 +74,7 @@ Create a repository and start the server on it:
 mkdir -p /tmp/origin && cd /tmp/origin
 echo hello > README.md
 ovc init && ovc add . && ovc commit -m "first"
-cd ~/Developer/shooting-stars/ovc_poc/server && bun src/index.ts /tmp/origin
+cd <this repo>/server && bun src/index.ts /tmp/origin
 ```
 The server listens on port 3000 (set `PORT` to change it) and serves a
 dashboard at http://localhost:3000.
@@ -104,14 +104,27 @@ ovc daemon stop
 
 Mounts:
 - `ovc clone <url> <mountpoint>` mounts the server's `main` branch.
+- `ovc pull` fetches new commits and rewrites only the files whose hashes
+  changed, by diffing the two Merkle trees.
 - `ovc rm <mountpoint>` unmounts. Local edits, history and staged changes stay,
   and come back when you clone the same URL to the same mountpoint.
 - `ovc daemon [status|stop|restart]` controls the daemon. `restart` remounts
   everything with local edits.
+- `ovc daemon install` makes the daemon start automatically, so the mounts are
+  there before you open a shell. On Linux it writes a systemd **user** service
+  (`~/.config/systemd/user/ovc-daemon.service`) and enables lingering, so it
+  comes up at boot and not only at login. On macOS it writes a LaunchAgent
+  (`~/Library/LaunchAgents/com.ovc.daemon.plist`), which runs at login: macOS
+  mounts need a GUI session, so a pre-login start isn't possible. The daemon
+  unmounts cleanly on `SIGTERM`, so a reboot or `systemctl --user stop` doesn't
+  leave stuck mountpoints. `ovc daemon uninstall` undoes it.
+  Logs: `journalctl --user -u ovc-daemon -f` on Linux, `~/.ovc/daemon.log` on
+  macOS. The service file hardcodes the paths of `node` and this checkout, so
+  rerun `install` after moving either.
 
 Version control, inside a mount or in a plain folder after `ovc init`:
-- `ovc add`, `status`, `commit -m`, `log`, `diff`, `tree`, `branch`, `push`
-  and `remote add` work in both.
+- `ovc add`, `status`, `commit -m`, `log`, `diff`, `tree`, `branch`, `push`,
+  `pull` and `remote add` work in both.
 - `ovc checkout` works only in plain folders for now.
 
 If a mount is ever stuck (daemon killed without unmounting first), detach it
@@ -133,8 +146,7 @@ unmount if that fails).
 
 - `ovc checkout` doesn't work inside a mount yet. Switching commits there needs
   the daemon to swap trees and invalidate the kernel's caches.
-- Clone and push always use the `main` branch. There is no `pull` yet, so a
-  mount doesn't pick up commits pushed by others.
+- Clone and push always use the `main` branch.
 - Empty directories aren't tracked, like in git. A directory with no files
   disappears from the next commit.
 - A shell inside a mount has to `cd` out and back in after a daemon restart.

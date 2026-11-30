@@ -19,6 +19,8 @@ export type Request =
   | { cmd: "mount"; remote: string; mountpoint: string; entries?: TreeEntry[] }
   | { cmd: "files"; mountpoint: string }
   | { cmd: "update"; mountpoint: string; update: Update }
+  // committed: a file's content is now in the local object store, so its overlay copy is redundant
+  | { cmd: "committed"; mountpoint: string; files: { repoPath: string; hash: string }[] }
   | { cmd: "unmount"; mountpoint: string }
   | { cmd: "status" }
   | { cmd: "shutdown" };

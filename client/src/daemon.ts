@@ -3,7 +3,9 @@ import { mkdirSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "
 import { createHash } from "crypto";
 import { join } from "path";
 import Fuse from "@cocalc/fuse-native";
-import { OVC_DIR, SOCK_PATH, PID_PATH, CACHE_DIR } from "./core/ipc.ts";
+import { OVC_DIR, SOCK_PATH, PID_PATH, CACHE_DIR, repoDir } from "./core/ipc.ts";
+import { inflateRawSync } from "zlib";
+import { objPath } from "./storage/objects.ts";
 import type { Request, Response } from "./core/ipc.ts";
 import type { TreeEntry } from "./core/remote-client.ts";
 import { BlobStore } from "./core/store.ts";
@@ -41,7 +43,15 @@ async function handleMount(remote: string, mountpoint: string, entries?: TreeEnt
   mkdirSync(mountpoint, { recursive: true });
 
   // Blobs are shared by every mount of a remote; overlays (local edits) are per mount.
-  const store = new BlobStore(remote, join(CACHE_DIR, "blobs", hashOf(remote)));
+  // Blobs already committed from this mountpoint come off disk instead of over the network.
+  // Read with node:fs and node:zlib: this process runs under Node, so Bun.* is unavailable here.
+  const ovc = repoDir(mountpoint);
+  const store = new BlobStore(remote, join(CACHE_DIR, "blobs", hashOf(remote)), async (blobId) => {
+    const path = objPath(ovc, blobId);
+    if (!existsSync(path)) return null;
+    // raw: Bun.deflateSync writes a headerless stream, so inflateSync would reject it
+    return new Uint8Array(inflateRawSync(new Uint8Array(readFileSync(path))));
+  });
   let checkout: Checkout;
   try {
     // restores the saved tree (and local edits) if this mountpoint was mounted before
@@ -126,24 +136,36 @@ async function handle(req: Request): Promise<Response> {
       mount.checkout.applyUpdate(req.update);
       return { ok: true };
     }
+    case "committed": {
+      const mount = mounts.get(req.mountpoint);
+      if (!mount) return { ok: false, error: `not mounted: ${req.mountpoint}` };
+      mount.checkout.onCommitted(req.files);
+      return { ok: true };
+    }
     case "unmount":
       return handleUnmount(req.mountpoint);
     case "status":
       return { ok: true, mounts: [...mounts.values()].map(({ remote, mountpoint }) => ({ remote, mountpoint })) };
     case "shutdown":
-      setTimeout(async () => {
-        for (const mp of [...mounts.keys()]) await handleUnmount(mp, false);
-        try {
-          unlinkSync(SOCK_PATH);
-          unlinkSync(PID_PATH);
-        } catch {
-          // already gone
-        }
-        process.exit(0);
-      }, 50);
+      setTimeout(shutdown, 50); // after the reply is written
       return { ok: true };
   }
 }
+
+async function shutdown() {
+  for (const mp of [...mounts.keys()]) await handleUnmount(mp, false);
+  try {
+    unlinkSync(SOCK_PATH);
+    unlinkSync(PID_PATH);
+  } catch {
+    // already gone
+  }
+  process.exit(0);
+}
+
+// systemd stops the service with SIGTERM; unmount first or the mountpoints stay stuck
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
 
 if (existsSync(SOCK_PATH)) unlinkSync(SOCK_PATH);
 

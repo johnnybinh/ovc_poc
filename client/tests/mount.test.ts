@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync } from "fs";
+import { constants as fsConstants, existsSync, mkdtempSync, readFileSync } from "fs";
 import { constants, tmpdir } from "os";
 import { createHash } from "crypto";
 import { join } from "path";
@@ -39,17 +39,108 @@ async function withFetch(fn: () => Promise<void>) {
   return fetched;
 }
 
-test("open() lazily fetches a blob once, then reuses the materialized file", async () => {
+test("a read-only open() fetches the blob once and makes no overlay copy", async () => {
   const { co, ops } = setup(["a.txt"]);
   const fetched = await withFetch(async () => {
-    const [err, fd] = await call<number>((cb) => ops.open!("/a.txt", 0, cb));
+    const [err, fd] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDONLY, cb));
     expect(err).toBe(0);
-    expect(readFileSync(co.overlayPath(co.file("/a.txt")), "utf8")).toBe("hello");
+    const buf = Buffer.alloc(5);
+    const [n] = await call<number>((cb) => ops.read!("/a.txt", fd!, buf, 5, 0, cb));
+    expect(n).toBe(5);
+    expect(buf.toString()).toBe("hello");
     ops.release!("/a.txt", fd!, () => {});
-    const [err2] = await call<number>((cb) => ops.open!("/a.txt", 0, cb));
+    const [err2] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDONLY, cb));
     expect(err2).toBe(0);
   });
   expect(fetched.length).toBe(1);
+  expect(co.file("/a.txt").materialized).toBe(false);
+  expect(existsSync(co.overlayPath(co.file("/a.txt")))).toBe(false);
+});
+
+test("opening for write materializes into the overlay", async () => {
+  const { co, ops } = setup(["a.txt"]);
+  await withFetch(async () => {
+    const [err, fd] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
+    expect(err).toBe(0);
+    await call<number>((cb) => ops.write!("/a.txt", fd!, Buffer.from("HELLO"), 5, 0, cb));
+    ops.release!("/a.txt", fd!, () => {});
+  });
+  const file = co.file("/a.txt");
+  expect(file.materialized).toBe(true);
+  expect(readFileSync(co.overlayPath(file), "utf8")).toBe("HELLO");
+  // the shared cache blob must not have been written through
+  expect(readFileSync(await co.sourcePath(file), "utf8")).toBe("hello");
+});
+
+test("a write-intent open that never writes drops its overlay copy on release", async () => {
+  const { co, ops } = setup(["a.txt"]);
+  await withFetch(async () => {
+    const [err, fd] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
+    expect(err).toBe(0);
+    const file = co.file("/a.txt");
+    expect(file.materialized).toBe(true); // copied on open, since it may be written
+    await call<number>((cb) => ops.release!("/a.txt", fd!, cb));
+  });
+  const file = co.file("/a.txt");
+  expect(file.dirty).toBeFalsy();
+  expect(file.materialized).toBe(false);
+  expect(existsSync(co.overlayPath(file))).toBe(false);
+});
+
+test("a second handle keeps the overlay copy while the first is released", async () => {
+  const { co, ops } = setup(["a.txt"]);
+  await withFetch(async () => {
+    const [, fd1] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
+    const [, fd2] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
+    await call<number>((cb) => ops.release!("/a.txt", fd1!, cb));
+    expect(co.file("/a.txt").materialized).toBe(true); // fd2 is still reading it
+    await call<number>((cb) => ops.release!("/a.txt", fd2!, cb));
+  });
+  expect(co.file("/a.txt").materialized).toBe(false);
+});
+
+test("onCommitted repoints the blob and drops the overlay copy", async () => {
+  const { co, ops } = setup(["a.txt"]);
+  await withFetch(async () => {
+    const [, fd] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
+    await call<number>((cb) => ops.write!("/a.txt", fd!, Buffer.from("HELLO"), 5, 0, cb));
+    await call<number>((cb) => ops.release!("/a.txt", fd!, cb));
+  });
+  const edited = co.file("/a.txt");
+  expect(edited.dirty).toBe(true); // written, so release kept the copy
+  expect(edited.materialized).toBe(true);
+
+  const COMMITTED = createHash("sha256").update("HELLO").digest("hex");
+  expect(co.onCommitted([{ repoPath: "a.txt", hash: COMMITTED }])).toBe(1);
+  const file = co.file("/a.txt");
+  expect(file.blobId).toBe(COMMITTED);
+  expect(file.size).toBe(5);
+  expect(file.materialized).toBe(false);
+  expect(file.dirty).toBe(false);
+  expect(existsSync(co.overlayPath(file))).toBe(false);
+});
+
+test("onCommitted keeps a copy that a handle still has open", async () => {
+  const { co, ops } = setup(["a.txt"]);
+  const COMMITTED = createHash("sha256").update("HELLO").digest("hex");
+  await withFetch(async () => {
+    const [, fd] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
+    await call<number>((cb) => ops.write!("/a.txt", fd!, Buffer.from("HELLO"), 5, 0, cb));
+    expect(co.onCommitted([{ repoPath: "a.txt", hash: COMMITTED }])).toBe(0);
+    expect(co.file("/a.txt").materialized).toBe(true);
+    await call<number>((cb) => ops.release!("/a.txt", fd!, cb));
+  });
+});
+
+test("BlobStore reads a committed blob from the object store instead of the network", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ovc-"));
+  const store = new BlobStore("http://unused.invalid", join(dir, "blobs"), async (id) =>
+    id === HELLO ? new TextEncoder().encode("hello") : null,
+  );
+  const fetched = await withFetch(async () => {
+    expect(readFileSync(await store.fetch(HELLO), "utf8")).toBe("hello");
+  });
+  expect(fetched).toEqual([]);
 });
 
 test("rmdir rejects a non-empty directory and succeeds once emptied", async () => {
@@ -95,7 +186,7 @@ test("rename moves a directory and keeps each file's source blob", async () => {
 test("a new Checkout restores the saved tree and local edits", async () => {
   const { co, ops, dir } = setup(["docs/a.txt"]);
   await withFetch(async () => {
-    await call((cb) => ops.open!("/docs/a.txt", 0, cb));
+    await call((cb) => ops.open!("/docs/a.txt", fsConstants.O_RDWR, cb));
   });
   co.createFile("/new.txt", 0o644);
   co.rename("/docs", "/notes");
@@ -123,10 +214,10 @@ test("a blob whose content doesn't match its hash is rejected", async () => {
   }
 });
 
-test("workingFiles lists unopened files by hash and opened ones by overlay path", async () => {
+test("workingFiles lists unmaterialized files by hash and materialized ones by overlay path", async () => {
   const { co, ops } = setup(["a.txt", "d/b.txt"]);
   await withFetch(async () => {
-    await call((cb) => ops.open!("/a.txt", 0, cb));
+    await call((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
   });
   co.chmod("/d/b.txt", 0o755);
   expect(co.workingFiles()).toEqual([
