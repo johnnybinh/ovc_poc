@@ -43,9 +43,10 @@ export async function flattenTree(hash: string, load: TreeLoader): Promise<Map<s
 
 /**
  * One file of a working copy. `hash` is set when it's known without reading the file
- * (a mount file that was never opened); otherwise the content is read from `path`.
+ * (a mount file that was never opened, or a file whose size and mtime match the index);
+ * otherwise the content is read from `path`. `mtime` is set for files on disk.
  */
-export type WorkFile = { path: string; size: number; mode: number; hash?: string };
+export type WorkFile = { path: string; size: number; mode: number; hash?: string; mtime?: number };
 
 /** Lists every non-ignored regular file under `root`, keyed by repo-relative path. Unreadable dirs are skipped. */
 export async function listFiles(root: string, isIgnored: IsIgnored): Promise<Map<string, WorkFile>> {
@@ -58,7 +59,7 @@ export async function listFiles(root: string, isIgnored: IsIgnored): Promise<Map
       if (d.isDirectory()) await walk(full, relPath);
       else if (d.isFile()) {
         const s = await stat(full);
-        out.set(relPath, { path: full, size: s.size, mode: fileMode(s.mode) });
+        out.set(relPath, { path: full, size: s.size, mode: fileMode(s.mode), mtime: s.mtimeMs });
       }
       // shortcut: symlinks and special files are skipped, track them when needed
     }

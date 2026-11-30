@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, statSync, truncateSync, writeSync } from "fs";
+import { closeSync, ftruncateSync, openSync, readSync, statSync, truncateSync, writeSync } from "fs";
 import { constants } from "os";
 import Fuse from "@cocalc/fuse-native";
 import type { Checkout, Node } from "../core/checkout.ts";
@@ -131,6 +131,18 @@ export function fuseOps(co: Checkout): Fuse.OPERATIONS {
         cb(errno(e));
       }
     },
+
+    ftruncate(path, fd, size, cb) {
+      const realFd = fds.get(fd);
+      if (realFd === undefined) return cb(-constants.errno.EBADF);
+      done(cb, () => ftruncateSync(realFd, size));
+    },
+
+    // macOS (FSKit) calls these while creating or copying files; a missing op fails the syscall with ENOSYS.
+    // single-user POC: every node is reported as owned by the daemon's user, so ownership changes are accepted and ignored
+    chown: (path, _uid, _gid, cb) => done(cb, () => co.lookup(path)),
+    // fuse-native passes milliseconds here despite its typings saying Date
+    utimens: (path, _atime, mtime, cb) => done(cb, () => co.setMtime(path, new Date(mtime as unknown as number))),
 
     unlink: (path, cb) => done(cb, () => co.unlink(path)),
     mkdir: (path, mode, cb) => done(cb, () => co.mkdir(path, mode)),

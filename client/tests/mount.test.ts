@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync } from "fs";
-import { tmpdir } from "os";
+import { constants, tmpdir } from "os";
 import { createHash } from "crypto";
 import { join } from "path";
 import Fuse from "@cocalc/fuse-native";
@@ -54,10 +54,30 @@ test("open() lazily fetches a blob once, then reuses the materialized file", asy
 
 test("rmdir rejects a non-empty directory and succeeds once emptied", async () => {
   const { co, ops } = setup(["d/f.txt"]);
-  expect((await call<number>((cb) => ops.rmdir!("/d", cb)))[0]).toBe(Fuse.ENOTEMPTY);
+  // the channel returns this OS's errno (66 on macOS, 39 on Linux), not fuse-native's Linux constant
+  expect((await call<number>((cb) => ops.rmdir!("/d", cb)))[0]).toBe(-constants.errno.ENOTEMPTY);
   expect((await call<number>((cb) => ops.unlink!("/d/f.txt", cb)))[0]).toBe(0);
   expect((await call<number>((cb) => ops.rmdir!("/d", cb)))[0]).toBe(0);
   expect(() => co.lookup("/d")).toThrow("ENOENT");
+});
+
+test("chmod, chown, utimens and ftruncate work on a new file (macOS calls them on create)", async () => {
+  const { co, ops } = setup([]);
+  const [err, fd] = await call<number>((cb) => ops.create!("/n.txt", 0o644, cb));
+  expect(err).toBe(0);
+  expect((await call<number>((cb) => ops.write!("/n.txt", fd!, Buffer.from("hello"), 5, 0, cb)))[0]).toBe(5);
+  expect((await call<number>((cb) => ops.ftruncate!("/n.txt", fd!, 2, cb)))[0]).toBe(0);
+  expect((await call<number>((cb) => ops.chmod!("/n.txt", 0o600, cb)))[0]).toBe(0);
+  expect((await call<number>((cb) => ops.chown!("/n.txt", 501, 20, cb)))[0]).toBe(0);
+  const mtime = Date.UTC(2020, 0, 1);
+  expect((await call<number>((cb) => ops.utimens!("/n.txt", mtime as any, mtime as any, cb)))[0]).toBe(0);
+  ops.release!("/n.txt", fd!, () => {});
+
+  const [, st] = await call<any>((cb) => ops.getattr!("/n.txt", cb));
+  expect(st.mode).toBe(0o100600);
+  expect(st.size).toBe(2);
+  expect(st.mtime.getTime()).toBe(mtime);
+  expect((await call<number>((cb) => ops.chmod!("/missing", 0o600, cb)))[0]).toBe(-constants.errno.ENOENT);
 });
 
 test("rename moves a directory and keeps each file's source blob", async () => {
