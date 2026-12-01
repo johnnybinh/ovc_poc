@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import type { TreeEntry } from "./remote-client.ts";
@@ -49,6 +50,9 @@ export interface MountFile {
   mode: number;
   hash?: string;
 }
+
+/** A directory with no file anywhere under it. */
+const isEmptyTree = (node: Node): boolean => node.kind === "dir" && [...node.children.values()].every(isEmptyTree);
 
 function split(path: string): string[] {
   return path.split("/").filter(Boolean);
@@ -208,6 +212,8 @@ export class Checkout {
         continue; // renamed or deleted since the commit was built
       }
       if (node.kind !== "file" || !node.materialized) continue;
+      // the index also lists files edited since they were staged: their copy is the only one of that edit
+      if (createHash("sha256").update(readFileSync(this.overlayPath(node))).digest("hex") !== hash) continue;
       node.blobId = hash;
       node.size = statSync(this.overlayPath(node)).size;
       node.dirty = false;
@@ -348,6 +354,12 @@ export class Checkout {
         if (node?.kind !== "file") continue; // already gone
         dir.children.delete(name);
         rmSync(this.overlayPath(node), { force: true });
+        // macOS's metadata for the deleted file goes with it, or its directory would never empty
+        const meta = dir.children.get(`._${name}`);
+        if (meta?.kind === "file") {
+          dir.children.delete(`._${name}`);
+          rmSync(this.overlayPath(meta), { force: true });
+        }
         this.pruneEmptyDirs(path);
       }
       for (const w of update.writes) {
@@ -355,9 +367,9 @@ export class Checkout {
         const name = parts.pop()!;
         const dir = this.dirFor(parts);
         const existing = dir.children.get(name);
-        if (existing?.kind === "dir") throw new FsError("EISDIR");
+        if (existing?.kind === "dir" && !isEmptyTree(existing)) throw new FsError("EISDIR");
         const fields = { mode: w.mode, size: w.size, blobId: w.hash, materialized: false, mtime: new Date() };
-        if (existing) {
+        if (existing?.kind === "file") {
           rmSync(this.overlayPath(existing), { force: true });
           Object.assign(existing, fields);
         } else {

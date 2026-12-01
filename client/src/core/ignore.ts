@@ -1,6 +1,7 @@
 import { join } from "node:path";
 
-export const DEFAULT_IGNORE = ".ovc\nnode_modules\n.git\n";
+// ._* are the metadata files macOS writes next to files on filesystems without extended attributes
+export const DEFAULT_IGNORE = ".ovc\nnode_modules\n.git\n._*\n.DS_Store\n";
 
 export type IsIgnored = (relPath: string, name: string) => boolean;
 

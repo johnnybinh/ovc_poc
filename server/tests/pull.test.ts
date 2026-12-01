@@ -174,3 +174,31 @@ test("mount: pull swaps changed nodes without downloading anything", async () =>
   expect(co.file("/big/untouched.txt")).toBe(before); // untouched node is the same object
   expect(await mounted.statusDetailed()).toEqual({ staged: [], unstaged: [], untracked: [] });
 });
+
+test("fetchHistory: an interrupted fetch never leaves a commit without its history", async () => {
+  for (const n of ["2", "3", "4"]) {
+    await put(alice, "src/a.js", `a${n}`);
+    await commitAll(alice, `commit ${n}`);
+  }
+  await push(alice, url);
+  const head = await alice.headCommit();
+
+  // cut the connection after k object downloads, for every k, then fetch again
+  const realFetch = globalThis.fetch;
+  for (let k = 1; k < 20; k++) {
+    const bob = await Repository.init(await tmp());
+    let calls = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      if (String(input).includes("/api/objects/") && ++calls > k) throw new Error("connection lost");
+      return realFetch(input, init);
+    }) as typeof fetch;
+    await fetchHistory(bob, url).catch(() => {});
+    globalThis.fetch = realFetch;
+
+    expect(await fetchHistory(bob, url)).toBe(head);
+    await Bun.write(join(bob.ovc, "refs/heads/main"), head + "\n");
+    const messages: string[] = [];
+    for await (const [, c] of bob.log()) messages.push(c.message);
+    expect(messages).toEqual(["commit 4", "commit 3", "commit 2", "first"]);
+  }
+});

@@ -7,6 +7,7 @@ import Fuse from "@cocalc/fuse-native";
 import { BlobStore } from "../src/core/store.ts";
 import { Checkout } from "../src/core/checkout.ts";
 import { fuseOps } from "../src/channels/fuse.ts";
+import { DEFAULT_IGNORE, makeIgnore } from "../src/core/ignore.ts";
 
 // Exercises the core and FUSE channel without a real mount (that needs /dev/fuse).
 
@@ -224,4 +225,34 @@ test("workingFiles lists unmaterialized files by hash and materialized ones by o
     { repoPath: "a.txt", path: co.overlayPath(co.file("/a.txt")), size: 5, mode: 0o100644 },
     { repoPath: "d/b.txt", path: "", size: 5, mode: 0o100755, hash: HELLO },
   ]);
+});
+
+test("onCommitted never drops an edit that wasn't part of the commit", async () => {
+  const { co, ops } = setup(["a.txt"]);
+  await withFetch(async () => {
+    const [, fd] = await call<number>((cb) => ops.open!("/a.txt", fsConstants.O_RDWR, cb));
+    await call<number>((cb) => ops.write!("/a.txt", fd!, Buffer.from("LATER"), 5, 0, cb));
+    await call<number>((cb) => ops.release!("/a.txt", fd!, cb));
+  });
+  // the index (and the commit) still has the old content: the edit was never added
+  expect(co.onCommitted([{ repoPath: "a.txt", hash: HELLO }])).toBe(0);
+  const file = co.file("/a.txt");
+  expect(file.materialized).toBe(true);
+  expect(readFileSync(co.overlayPath(file), "utf8")).toBe("LATER");
+});
+
+test("truncating a file to its current size doesn't download it", async () => {
+  const { co, ops } = setup(["a.txt"]);
+  const fetched = await withFetch(async () => {
+    expect((await call<number>((cb) => ops.truncate!("/a.txt", 5, cb)))[0]).toBe(0);
+  });
+  expect(fetched).toEqual([]);
+  expect(co.file("/a.txt").materialized).toBe(false);
+});
+
+test("macOS metadata files are ignored by default", () => {
+  const ignored = makeIgnore(DEFAULT_IGNORE);
+  expect(ignored("src/._a.txt", "._a.txt")).toBe(true);
+  expect(ignored(".DS_Store", ".DS_Store")).toBe(true);
+  expect(ignored("a._txt", "a._txt")).toBe(false);
 });

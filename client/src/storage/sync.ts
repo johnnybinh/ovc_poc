@@ -139,12 +139,17 @@ export async function fetchHistory(repo: Repository, remoteUrl: string, branch =
     for (const e of json.entries as Entry[]) if (e.type === "tree") await getTree(e.hash);
     await writeRaw(repo.ovc, hash, bytes);
   };
+  // download missing commits first, then store them parent-first: a stored commit always has its
+  // whole history, so an interrupted fetch can't make the next one stop early
+  const missing: { hash: string; bytes: Uint8Array<ArrayBuffer>; commit: Commit }[] = [];
   for (let h: string | null = commit; h && !(await hasObject(repo.ovc, h)); ) {
     const { bytes, json } = await get(h, (b) => sha256(b));
-    const c = json as Commit;
+    missing.push({ hash: h, bytes, commit: json as Commit });
+    h = (json as Commit).parent;
+  }
+  for (const { hash, bytes, commit: c } of missing.reverse()) {
     await getTree(c.treeHash);
-    await writeRaw(repo.ovc, h, bytes);
-    h = c.parent;
+    await writeRaw(repo.ovc, hash, bytes);
   }
   return commit;
 }
