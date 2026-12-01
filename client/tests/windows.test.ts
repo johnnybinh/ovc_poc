@@ -50,7 +50,7 @@ function setup(paths: string[]) {
     },
     securityDescriptor: SD,
   });
-  return { co, ops, fetched, listed };
+  return { co, ops, fetched, listed, dir };
 }
 
 const mem = (n: number) => {
@@ -192,6 +192,49 @@ test("create, list, rename and delete go through Checkout", () => {
   expect(ops.CanDelete(null, docs, "\\docs")).toBe(STATUS.DIRECTORY_NOT_EMPTY);
   ops.Close(null, docs);
   expect(readFileSync(co.overlayPath(co.file("/docs/b.txt")), "utf8")).toBe("bee");
+});
+
+test("a second handle keeps the overlay copy while the first is closed", () => {
+  const { co, ops } = setup(["a.txt"]);
+  const h1 = open(ops, "\\a.txt", FILE_READ_DATA | FILE_WRITE_DATA);
+  const h2 = open(ops, "\\a.txt", FILE_READ_DATA | FILE_WRITE_DATA);
+  read(ops, h1, 0, 5); // materializes into the overlay (lazy, like fuse.ts: Open is metadata-only)
+  ops.Close(null, h1);
+  expect(co.file("/a.txt").materialized).toBe(true); // h2 is still open on it
+  ops.Close(null, h2);
+  expect(co.file("/a.txt").materialized).toBe(false);
+});
+
+test("renaming a directory moves its files and keeps each one's source blob", () => {
+  const { co, ops } = setup(["src/a.txt"]);
+  const h = open(ops, "\\src", FILE_READ_DATA);
+  expect(ops.Rename(null, h, "\\src", "\\dest", 0)).toBe(STATUS.SUCCESS);
+  ops.Close(null, h);
+  expect(() => co.lookup("/src/a.txt")).toThrow(FsError);
+  expect(co.file("/dest/a.txt").blobId).toBe(HELLO);
+  const h2 = open(ops, "\\dest\\a.txt", FILE_READ_DATA);
+  expect(read(ops, h2, 0, 5).text).toBe("hello");
+  ops.Close(null, h2);
+});
+
+test("a daemon restart (a fresh Checkout on the same overlay dir) restores the tree and local edits", () => {
+  const { co, ops, dir } = setup(["docs/a.txt"]);
+  const h = open(ops, "\\docs\\a.txt", FILE_READ_DATA | FILE_WRITE_DATA);
+  write(ops, h, "hello"); // a real local edit: materializes, and the write keeps it past Close
+  ops.Close(null, h);
+  co.createFile("/new.txt", 0o644);
+  co.rename("\\docs".replace(/\\/g, "/"), "/notes");
+
+  // simulates the daemon dying and restarting: a new Checkout against the same overlay, no clean shutdown
+  const again = new Checkout(new BlobStore("http://unused.invalid", join(dir, "blobs")), join(dir, "overlay"), "X:");
+  expect(again.restored).toBe(true);
+  const a = again.file("/notes/a.txt");
+  expect(a.blobId).toBe(HELLO);
+  expect(a.materialized).toBe(true);
+  expect(readFileSync(again.overlayPath(a), "utf8")).toBe("hello");
+  expect(again.file("/new.txt").blobId).toBe(null);
+  // nextId survived the restart, so the next created file can't collide with an existing overlay file
+  expect(again.createFile("/b.txt", 0o644).id).toBeGreaterThan(again.file("/new.txt").id);
 });
 
 test("security descriptor: size query, too-small buffer, then copy", () => {
