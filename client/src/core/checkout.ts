@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import type { TreeEntry } from "./remote-client.ts";
 import type { BlobStore } from "./store.ts";
@@ -25,6 +25,7 @@ export interface FileNode {
   size: number; // source size; the overlay file is authoritative once materialized
   blobId: string | null; // source-control object; null for files created locally
   materialized: boolean; // true once content lives in the overlay
+  dirty?: boolean; // true once something wrote to the overlay copy; absent means untouched
 }
 
 export interface DirNode {
@@ -61,6 +62,8 @@ export class Checkout {
   /** true when the tree came from tree.json, so the caller must not loadTree() again */
   restored = false;
   private nextId = 1;
+  /** node id -> open handles; an overlay copy in use is never dropped. Not saved: fds don't outlive the daemon. */
+  private pinned = new Map<number, number>();
 
   constructor(store: BlobStore, overlayDir: string, mountpoint: string) {
     this.store = store;
@@ -168,6 +171,11 @@ export class Checkout {
     return join(this.overlayDir, String(file.id));
   }
 
+  /** The cached source blob, for reading only: no overlay copy, so reads cost no extra disk. */
+  sourcePath(file: FileNode): Promise<string> {
+    return this.store.fetch(file.blobId!);
+  }
+
   /** Copies the file's source blob into the overlay so it can be read and written locally. */
   async materialize(file: FileNode): Promise<string> {
     const path = this.overlayPath(file);
@@ -180,6 +188,68 @@ export class Checkout {
       this.save();
     }
     return path;
+  }
+
+  /**
+   * Points each committed file at the hash just stored for it and drops its overlay copy: the
+   * content now lives in the object store, which BlobStore reads from without the network.
+   * Files opened for writing right now keep their copy, since it may already differ again.
+   */
+  onCommitted(files: { repoPath: string; hash: string }[]): number {
+    let dropped = 0;
+    for (const { repoPath, hash } of files) {
+      let node: Node;
+      try {
+        node = this.lookup("/" + repoPath);
+      } catch {
+        continue; // renamed or deleted since the commit was built
+      }
+      if (node.kind !== "file" || !node.materialized) continue;
+      node.blobId = hash;
+      node.size = statSync(this.overlayPath(node)).size;
+      node.dirty = false;
+      if (this.dematerialize(node)) dropped++;
+    }
+    if (dropped) this.save();
+    return dropped;
+  }
+
+  /** Records that the overlay copy was written to, so it can't be dropped as a redundant cache. */
+  markDirty(file: FileNode) {
+    if (file.dirty) return;
+    file.dirty = true;
+    this.save();
+  }
+
+  /** Counts a file as open, so its overlay copy stays while a handle is using it. */
+  pin(file: FileNode) {
+    this.pinned.set(file.id, (this.pinned.get(file.id) ?? 0) + 1);
+  }
+
+  /** Drops one open handle. Returns true when that was the last one. */
+  unpin(file: FileNode): boolean {
+    const left = (this.pinned.get(file.id) ?? 1) - 1;
+    if (left > 0) {
+      this.pinned.set(file.id, left);
+      return false;
+    }
+    this.pinned.delete(file.id);
+    return true;
+  }
+
+  /**
+   * Drops the overlay copy of a file whose content is back in source control, so reads go to the
+   * blob again. Only safe for a file that was never written to, or whose `blobId` is now the hash
+   * of what was committed. Keeps a locally created file (no blobId) as is.
+   */
+  dematerialize(file: FileNode): boolean {
+    if (!file.materialized || file.dirty || !file.blobId || this.pinned.has(file.id)) return false;
+    // state first: a crash after this leaves a stale overlay file, which materialize() overwrites;
+    // the other order would leave materialized set with no file behind it
+    file.materialized = false;
+    this.save();
+    rmSync(this.overlayPath(file), { force: true });
+    return true;
   }
 
   createFile(path: string, mode: number): FileNode {
@@ -198,6 +268,14 @@ export class Checkout {
     dir.children.set(name, file);
     this.save();
     return file;
+  }
+
+  /** Records a new modification time (materialized files also get it on their overlay file). */
+  setMtime(path: string, mtime: Date) {
+    const node = this.lookup(path);
+    node.mtime = mtime;
+    if (node.kind === "file" && node.materialized) utimesSync(this.overlayPath(node), mtime, mtime);
+    this.save();
   }
 
   mkdir(path: string, mode: number) {

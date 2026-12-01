@@ -3,25 +3,30 @@ import { createHash } from "crypto";
 import { join } from "path";
 import { fetchBlob } from "./remote-client.ts";
 
+/** Reads a blob already committed locally, or null. Lets the cache skip the network for those. */
+export type LocalBlobs = (blobId: string) => Promise<Uint8Array | null>;
+
 /** Local cache of remote blobs, keyed by blob ID. Content is never modified here. */
 export class BlobStore {
   remote: string;
   dir: string;
   private inflight = new Map<string, Promise<string>>();
+  private local?: LocalBlobs;
 
-  constructor(remote: string, dir: string) {
+  constructor(remote: string, dir: string, local?: LocalBlobs) {
     this.remote = remote;
     this.dir = dir;
+    this.local = local;
     mkdirSync(dir, { recursive: true });
   }
 
-  /** Returns a local path holding the blob, fetching it from the remote on first use. */
+  /** Returns a local path holding the blob, from the committed objects or the remote on first use. */
   fetch(blobId: string): Promise<string> {
     const path = join(this.dir, createHash("sha256").update(blobId).digest("hex"));
     if (existsSync(path)) return Promise.resolve(path);
     let pending = this.inflight.get(path);
     if (!pending) {
-      pending = fetchBlob(this.remote, blobId)
+      pending = this.read(blobId)
         .then((data) => {
           // blob IDs are content hashes, so a server can't hand back different content
           if (createHash("sha256").update(data).digest("hex") !== blobId) {
@@ -36,5 +41,12 @@ export class BlobStore {
       this.inflight.set(path, pending);
     }
     return pending;
+  }
+
+  /** A blob already in the local object store, else from the remote. Both are hash-checked above. */
+  private async read(blobId: string): Promise<Uint8Array> {
+    const committed = await this.local?.(blobId);
+    if (committed) return new Uint8Array(committed);
+    return new Uint8Array(await fetchBlob(this.remote, blobId));
   }
 }

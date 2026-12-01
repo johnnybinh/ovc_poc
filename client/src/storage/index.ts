@@ -45,6 +45,12 @@ export class Index {
     return this.entries.get(path);
   }
 
+  /** Stored hash for `path` if its size and mtime still match, so the file needs no re-hash. */
+  cachedHash(path: string, size: number, mtimeMs: number): string | undefined {
+    const e = this.entries.get(path);
+    return e && e.size === size && e.mtime === mtimeMs ? e.hash : undefined;
+  }
+
   set(entry: IndexEntry): void {
     this.entries.set(entry.path, entry);
   }

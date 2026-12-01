@@ -1,7 +1,16 @@
-import { closeSync, openSync, readSync, statSync, truncateSync, writeSync } from "fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  ftruncateSync,
+  openSync,
+  readSync,
+  statSync,
+  truncateSync,
+  writeSync,
+} from "fs";
 import { constants } from "os";
 import Fuse from "@cocalc/fuse-native";
-import type { Checkout, Node } from "../core/checkout.ts";
+import type { Checkout, FileNode, Node } from "../core/checkout.ts";
 
 // FUSE channel, used on Linux and (via macos.ts) macOS: translates FUSE callbacks into Checkout calls. No filesystem
 // state lives here except the table of open file handles.
@@ -44,11 +53,12 @@ function stat(co: Checkout, node: Node): Fuse.Stats {
 }
 
 export function fuseOps(co: Checkout): Fuse.OPERATIONS {
-  const fds = new Map<number, number>(); // FUSE handle -> real fd on an overlay file
+  const fds = new Map<number, { realFd: number; file: FileNode }>(); // FUSE handle -> open overlay or blob fd
   let nextFd = 1000;
-  const track = (realFd: number) => {
+  const track = (realFd: number, file: FileNode) => {
     const handle = nextFd++;
-    fds.set(handle, realFd);
+    fds.set(handle, { realFd, file });
+    co.pin(file);
     return handle;
   };
   const done = (cb: (err: number) => void, fn: () => void) => {
@@ -79,8 +89,15 @@ export function fuseOps(co: Checkout): Fuse.OPERATIONS {
 
     async open(path, flags, cb) {
       try {
-        const overlay = await co.materialize(co.file(path));
-        cb(0, track(openSync(overlay, flags)));
+        const file = co.file(path);
+        // a read-only open reads the cached blob in place; only write intent copies it
+        // into the overlay, so browsing a mount costs no extra disk
+        const writing = (flags & (fsConstants.O_WRONLY | fsConstants.O_RDWR)) !== 0;
+        if (!writing && !file.materialized) {
+          cb(0, track(openSync(await co.sourcePath(file), flags), file));
+          return;
+        }
+        cb(0, track(openSync(await co.materialize(file), flags), file));
       } catch (e) {
         cb(errno(e));
       }
@@ -89,48 +106,70 @@ export function fuseOps(co: Checkout): Fuse.OPERATIONS {
     create(path, mode, cb) {
       try {
         const file = co.createFile(path, mode);
-        cb(0, track(openSync(co.overlayPath(file), "w+")));
+        cb(0, track(openSync(co.overlayPath(file), "w+"), file));
       } catch (e) {
         cb(errno(e));
       }
     },
 
     read(path, fd, buffer, length, position, cb) {
-      const realFd = fds.get(fd);
-      if (realFd === undefined) return cb(Fuse.EBADF);
+      const open = fds.get(fd);
+      if (open === undefined) return cb(Fuse.EBADF);
       try {
-        cb(readSync(realFd, buffer as unknown as NodeJS.ArrayBufferView, 0, length, position));
+        cb(readSync(open.realFd, buffer as unknown as NodeJS.ArrayBufferView, 0, length, position));
       } catch (e) {
         cb(errno(e));
       }
     },
 
     write(path, fd, buffer, length, position, cb) {
-      const realFd = fds.get(fd);
-      if (realFd === undefined) return cb(Fuse.EBADF);
+      const open = fds.get(fd);
+      if (open === undefined) return cb(Fuse.EBADF);
       try {
-        cb(writeSync(realFd, buffer as unknown as NodeJS.ArrayBufferView, 0, length, position));
+        const n = writeSync(open.realFd, buffer as unknown as NodeJS.ArrayBufferView, 0, length, position);
+        co.markDirty(open.file);
+        cb(n);
       } catch (e) {
         cb(errno(e));
       }
     },
 
     release(path, fd, cb) {
-      const realFd = fds.get(fd);
+      const open = fds.get(fd);
       fds.delete(fd);
       done(cb, () => {
-        if (realFd !== undefined) closeSync(realFd);
+        if (open === undefined) return;
+        closeSync(open.realFd);
+        // opened for write but never written (an editor that quit without saving): drop the copy
+        if (co.unpin(open.file)) co.dematerialize(open.file);
       });
     },
 
     async truncate(path, size, cb) {
       try {
-        truncateSync(await co.materialize(co.file(path)), size);
+        const file = co.file(path);
+        truncateSync(await co.materialize(file), size);
+        co.markDirty(file);
         cb(0);
       } catch (e) {
         cb(errno(e));
       }
     },
+
+    ftruncate(path, fd, size, cb) {
+      const open = fds.get(fd);
+      if (open === undefined) return cb(-constants.errno.EBADF);
+      done(cb, () => {
+        ftruncateSync(open.realFd, size);
+        co.markDirty(open.file); // a truncation is a write: the overlay copy must survive dematerialize()
+      });
+    },
+
+    // macOS (FSKit) calls these while creating or copying files; a missing op fails the syscall with ENOSYS.
+    // single-user POC: every node is reported as owned by the daemon's user, so ownership changes are accepted and ignored
+    chown: (path, _uid, _gid, cb) => done(cb, () => co.lookup(path)),
+    // fuse-native passes milliseconds here despite its typings saying Date
+    utimens: (path, _atime, mtime, cb) => done(cb, () => co.setMtime(path, new Date(mtime as unknown as number))),
 
     unlink: (path, cb) => done(cb, () => co.unlink(path)),
     mkdir: (path, mode, cb) => done(cb, () => co.mkdir(path, mode)),

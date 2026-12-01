@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { daemonCommand, install, uninstall } from "./boot.ts";
 import { diffTrees, type Change } from "../core/diff.ts";
 import { ignoredPath } from "../core/ignore.ts";
 import { repoDir, send, SOCK_PATH, type Response } from "../core/ipc.ts";
@@ -18,8 +19,9 @@ const USAGE = `usage: ovc <command>
 mounts (a lazily downloaded working copy of a server repository):
   clone <url> <mountpoint> mount the server's main branch; files download when first opened
   rm <mountpoint>          unmount; local edits and history stay for the next clone
-  daemon [status|stop|restart]
-                           control the background daemon that serves the mounts
+  daemon [status|stop|restart|install|uninstall]
+                           control the background daemon that serves the mounts;
+                           install makes it start at login/boot
 
 version control (inside a mount, or in a plain folder after ovc init):
   init                     create an empty repository in the current directory
@@ -66,8 +68,7 @@ async function ensureDaemon() {
   } catch {
     // not running, fall through to spawn
   }
-  // the daemon runs under Node: fuse-native crashes under Bun (see README)
-  const proc = Bun.spawn(["node", join(import.meta.dir, "..", "daemon.ts")], {
+  const proc = Bun.spawn(daemonCommand(), {
     stdio: ["ignore", "ignore", "ignore"],
     detached: true,
   });
@@ -174,7 +175,18 @@ const commands: Record<string, Command> = {
   },
 
   async daemon([sub = "status"]) {
-    if (!["status", "stop", "restart"].includes(sub)) throw new Error("usage: ovc daemon [status|stop|restart]");
+    if (!["status", "stop", "restart", "install", "uninstall"].includes(sub)) {
+      throw new Error("usage: ovc daemon [status|stop|restart|install|uninstall]");
+    }
+    if (sub === "install" || sub === "uninstall") {
+      // the service manager owns the process from here, so stop the one we spawned and
+      // wait for it to drop the socket: otherwise it unlinks the new daemon's socket
+      if (await send({ cmd: "shutdown" }).catch(() => null)) {
+        for (let i = 0; i < 100 && existsSync(SOCK_PATH); i++) await new Promise((r) => setTimeout(r, 100));
+      }
+      for (const line of await (sub === "install" ? install() : uninstall())) console.log(line);
+      return 0;
+    }
     const res = await send({ cmd: "status" }).catch(() => null);
     if (!res) {
       if (sub !== "restart") {
@@ -237,8 +249,15 @@ const commands: Record<string, Command> = {
   async commit(args, cwd) {
     const { values } = parseArgs({ args, options: { message: { type: "string", short: "m" } } });
     if (!values.message?.trim()) throw new Error("commit message required: ovc commit -m <message>");
-    const hash = await (await openRepo(cwd)).commit(values.message);
+    const mountpoint = await mountOf(cwd);
+    const repo = mountpoint ? mountRepo(mountpoint) : await Repository.find(cwd);
+    const hash = await repo.commit(values.message);
     console.log(hash ? `[${hash.slice(0, 7)}] ${values.message}` : "nothing to commit, working tree clean");
+    if (hash && mountpoint) {
+      // the committed content is in the object store now, so the mount can drop its overlay copies
+      const files = (await repo.getIndex()).list().map((e) => ({ repoPath: e.path, hash: e.hash }));
+      await send({ cmd: "committed", mountpoint, files }).catch(() => null);
+    }
     return 0;
   },
 

@@ -163,10 +163,25 @@ export class Repository {
 
   // ---------------------------------------------------------------- trees
 
-  /** Every non-ignored file of the working copy. */
+  /**
+   * Every non-ignored file of the working copy. A file whose size and mtime match its index
+   * entry gets the stored hash, so only changed files are read and hashed.
+   */
   async files(): Promise<Map<string, WorkFile>> {
     const isIgnored = await loadIgnore(this.ovc);
-    return this.lister ? this.lister(isIgnored) : listFiles(this.root, isIgnored);
+    const files = this.lister ? await this.lister(isIgnored) : await listFiles(this.root, isIgnored);
+    const index = await this.getIndex();
+    for (const [path, f] of files) {
+      if (!f.hash && f.mtime !== undefined) f.hash = index.cachedHash(path, f.size, f.mtime);
+    }
+    return files;
+  }
+
+  /** A plain folder's file mtime, stored in the index so the next scan can skip re-hashing it. */
+  private async diskMtime(path: string, size: number): Promise<number> {
+    if (this.lister) return Date.now(); // mounts report no mtime, so the cache doesn't apply
+    const s = await stat(join(this.root, path)).catch(() => null);
+    return s && s.size === size ? s.mtimeMs : 0; // 0 never matches, so the file gets hashed
   }
 
   async workingTree(store = false) {
@@ -200,7 +215,7 @@ export class Repository {
     index.clear();
     if (treeHash) {
       for (const [path, e] of await flattenTree(treeHash, this.loader())) {
-        if (e.type === "blob") index.set({ path, hash: e.hash, size: e.size, mtime: Date.now(), mode: e.mode });
+        if (e.type === "blob") index.set({ path, hash: e.hash, size: e.size, mtime: await this.diskMtime(path, e.size), mode: e.mode });
       }
     }
     await index.save();
@@ -265,13 +280,18 @@ export class Repository {
       for (const [path, f] of files) {
         if (!inScope(path)) continue;
         matched = true;
-        let hash = f.hash; // known for mount files nobody opened: nothing to read or store
+        // known for mount files nobody opened and for files unchanged since the index: nothing to read or store
+        let hash = f.hash;
         if (!hash) {
           const bytes = await Bun.file(f.path).bytes();
           hash = sha256(bytes);
           await writeBlob(this.ovc, hash, bytes);
         }
-        index.set({ path, hash, size: f.size, mtime: Date.now(), mode: f.mode });
+        const mtime = f.mtime ?? Date.now();
+        const prev = index.get(path);
+        const same = prev && prev.hash === hash && prev.size === f.size && prev.mtime === mtime && (prev.mode ?? FILE_MODE) === f.mode;
+        if (same) continue;
+        index.set({ path, hash, size: f.size, mtime, mode: f.mode });
         changed.push(path);
       }
       // staged files that are gone from the working copy get unstaged
@@ -365,7 +385,9 @@ export class Repository {
     // index entries for untouched files stay; only the pulled ones change
     const index = await this.getIndex();
     for (const p of update.deletes) index.delete(p);
-    for (const w of update.writes) index.set({ path: w.path, hash: w.hash, size: w.size, mtime: Date.now(), mode: w.mode });
+    for (const w of update.writes) {
+      index.set({ path: w.path, hash: w.hash, size: w.size, mtime: await this.diskMtime(w.path, w.size), mode: w.mode });
+    }
     await index.save();
     await this.moveHead(target);
     return { status: "fast-forward", from: head, to: target, changes, update };
