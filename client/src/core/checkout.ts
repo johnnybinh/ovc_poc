@@ -4,8 +4,8 @@ import type { TreeEntry } from "./remote-client.ts";
 import type { BlobStore } from "./store.ts";
 import type { Update } from "./update.ts";
 
-// Platform-independent filesystem state for one mount. Channels (FUSE today,
-// NFS/ProjFS later) translate OS requests into calls on Checkout.
+// Platform-independent filesystem state for one mount. Channels (FUSE, NFS,
+// WinFsp) translate OS requests into calls on Checkout.
 
 export type ErrorCode = "ENOENT" | "EEXIST" | "ENOTDIR" | "EISDIR" | "ENOTEMPTY" | "EINVAL";
 
@@ -178,15 +178,18 @@ export class Checkout {
 
   /** Copies the file's source blob into the overlay so it can be read and written locally. */
   async materialize(file: FileNode): Promise<string> {
+    if (file.materialized) return this.overlayPath(file);
+    // re-checked in materializeFrom: a concurrent open may have materialized (and written to) it meanwhile
+    return this.materializeFrom(file, await this.store.fetch(file.blobId!));
+  }
+
+  /** materialize() for a blob already on disk at `blobPath`. Synchronous, for channels that can't await. */
+  materializeFrom(file: FileNode, blobPath: string): string {
     const path = this.overlayPath(file);
     if (file.materialized) return path;
-    const blob = await this.store.fetch(file.blobId!);
-    // re-check: a concurrent open may have materialized (and written to) it meanwhile
-    if (!file.materialized) {
-      copyFileSync(blob, path);
-      file.materialized = true;
-      this.save();
-    }
+    copyFileSync(blobPath, path);
+    file.materialized = true;
+    this.save();
     return path;
   }
 

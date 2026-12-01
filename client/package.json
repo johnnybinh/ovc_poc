@@ -11,13 +11,17 @@
     "typecheck": "bun check"
   },
   "dependencies": {
-    "@cocalc/fuse-native": "^2.4.3"
+    "koffi": "^3.4.0"
   },
   "trustedDependencies": [
-    "@cocalc/fuse-native"
+    "@cocalc/fuse-native",
+    "koffi"
   ],
   "devDependencies": {
     "@types/bun": "^1.4.5",
     "@types/node": "22"
+  },
+  "optionalDependencies": {
+    "@cocalc/fuse-native": "^2.4.3"
   }
 }

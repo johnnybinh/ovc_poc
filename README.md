@@ -14,7 +14,7 @@ read a file nobody opened.
   - `src/storage/` is the repository: objects, refs, the staging index, push
     and fetch.
   - `src/channels/` has one mount backend per OS: FUSE on Linux, macFUSE on
-    macOS, and a stub for Windows.
+    macOS, and WinFsp on Windows.
 - `server/` hosts repositories over HTTP and serves a dashboard. It reuses the
   client's storage code.
 
@@ -42,6 +42,25 @@ Settings > General > Login Items & Extensions, then run `bun install` in
 `client/` as below. `@cocalc/fuse-native` builds against macFUSE's libfuse.
 The setup steps are otherwise the same. Mount code is in
 `client/src/channels/macos.ts`.
+
+## Windows (POC)
+
+On Windows the daemon mounts through [WinFsp](https://winfsp.dev), called from
+Node through the `koffi` FFI package; no native build step. Install WinFsp,
+Node and Bun (winget IDs `WinFsp.WinFsp`, `OpenJS.NodeJS.LTS`, `Oven-sh.Bun`),
+then run `bun install` in `client/` and `server/`. `@cocalc/fuse-native` is an
+optional dependency, so its build failing on Windows is expected. Mount points
+are folders (`ovc clone <url> C:\work\repo`) or drive letters (`X:`); a folder
+must be empty or absent, since WinFsp creates it. The daemon listens on the
+named pipe `\\.\pipe\ovc-daemon`, and `ovc daemon install` starts it at logon
+through the per-user `Run` registry key (no admin needed). Set
+`OVC_WINFSP_DLL` if WinFsp isn't in its default folder, and
+`OVC_WINFSP_TRACE=1` to log every file system callback. Code is in
+`client/src/channels/windows.ts`.
+
+POC limits: the first read of a file not yet cached blocks every other file
+operation until its download ends; file names are case-sensitive; and a
+console window appears at logon.
 
 ## Setup
 

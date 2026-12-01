@@ -1,7 +1,8 @@
-/** Start the daemon at boot: a systemd user service on Linux, a LaunchAgent on macOS. */
+/** Start the daemon at boot: a systemd user service on Linux, a LaunchAgent on macOS, a logon task on Windows. */
 import { mkdirSync, existsSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { installTask, uninstallTask } from "../channels/windows.ts";
 
 /** Argv that runs the daemon. Absolute node path: systemd and launchd start with a bare PATH. */
 export function daemonCommand(): string[] {
@@ -73,6 +74,7 @@ WantedBy=default.target
 
 /** Writes the service file and enables it. Returns lines to print. */
 export async function install(): Promise<string[]> {
+  if (process.platform === "win32") return installTask(daemonCommand());
   const path = servicePath();
   mkdirSync(join(path, ".."), { recursive: true });
   await Bun.write(path, unitText(daemonCommand()));
@@ -95,6 +97,7 @@ export async function install(): Promise<string[]> {
 
 /** Disables and removes the service file. Returns lines to print. */
 export async function uninstall(): Promise<string[]> {
+  if (process.platform === "win32") return uninstallTask();
   const path = servicePath();
   const out: string[] = [];
   if (process.platform === "darwin") {

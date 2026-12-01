@@ -20,10 +20,21 @@ export class BlobStore {
     mkdirSync(dir, { recursive: true });
   }
 
+  private pathOf(blobId: string): string {
+    return join(this.dir, createHash("sha256").update(blobId).digest("hex"));
+  }
+
+  /** The blob's local path if it's already cached, else null. Synchronous, for callers that can't await. */
+  cachedPath(blobId: string): string | null {
+    const path = this.pathOf(blobId);
+    return existsSync(path) ? path : null;
+  }
+
   /** Returns a local path holding the blob, from the committed objects or the remote on first use. */
   fetch(blobId: string): Promise<string> {
-    const path = join(this.dir, createHash("sha256").update(blobId).digest("hex"));
-    if (existsSync(path)) return Promise.resolve(path);
+    const cached = this.cachedPath(blobId);
+    if (cached) return Promise.resolve(cached);
+    const path = this.pathOf(blobId);
     let pending = this.inflight.get(path);
     if (!pending) {
       pending = this.read(blobId)

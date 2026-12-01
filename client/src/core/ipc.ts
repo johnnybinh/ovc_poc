@@ -1,12 +1,14 @@
 import { createHash } from "crypto";
 import { homedir } from "os";
 import { join } from "path";
+import { PIPE_PATH } from "../channels/windows.ts";
 import type { MountFile } from "./checkout.ts";
 import type { TreeEntry } from "./remote-client.ts";
 import type { Update } from "./update.ts";
 
 export const OVC_DIR = join(homedir(), ".ovc");
-export const SOCK_PATH = join(OVC_DIR, "daemon.sock");
+// Windows has no unix sockets for Node/Bun to share, so the daemon listens on a named pipe there
+export const SOCK_PATH = process.platform === "win32" ? PIPE_PATH : join(OVC_DIR, "daemon.sock");
 export const PID_PATH = join(OVC_DIR, "daemon.pid");
 export const CACHE_DIR = join(OVC_DIR, "cache");
 
@@ -29,7 +31,7 @@ export type Response =
   | { ok: true; mounts?: { remote: string; mountpoint: string }[]; files?: MountFile[] }
   | { ok: false; error: string };
 
-/** Sends one JSON request over a unix socket and resolves with the single JSON response line. */
+/** Sends one JSON request over the daemon socket (a named pipe on Windows) and resolves with the single JSON response line. */
 export function send(req: Request): Promise<Response> {
   return new Promise((resolve, reject) => {
     const net = require("net");
