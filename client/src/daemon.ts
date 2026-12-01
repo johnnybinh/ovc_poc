@@ -39,7 +39,15 @@ function hashOf(s: string): string {
 
 async function handleMount(remote: string, mountpoint: string, entries?: TreeEntry[]): Promise<Response> {
   if (mounts.has(mountpoint)) return { ok: false, error: `already mounted: ${mountpoint}` };
-  mkdirSync(mountpoint, { recursive: true });
+  try {
+    mkdirSync(mountpoint, { recursive: true });
+  } catch (e) {
+    // a mountpoint left behind by a daemon that died without unmounting (e.g. kill -9)
+    if ((e as NodeJS.ErrnoException).code === "ENOTCONN") {
+      return { ok: false, error: `${mountpoint} is a stale mount from a previous daemon; run: fusermount3 -uz ${mountpoint}` };
+    }
+    throw e;
+  }
 
   // Blobs are shared by every mount of a remote; overlays (local edits) are per mount.
   // Blobs already committed from this mountpoint come off disk instead of over the network.
@@ -205,7 +213,8 @@ server.listen(SOCK_PATH, async () => {
     ? JSON.parse(readFileSync(MOUNTS_PATH, "utf8"))
     : [];
   for (const m of saved) {
-    const res = await handleMount(m.remote, m.mountpoint);
+    // one bad saved mount (e.g. stale from a killed daemon) must not stop the others from coming back
+    const res = await handleMount(m.remote, m.mountpoint).catch((e) => ({ ok: false, error: String(e) }) as const);
     if (!res.ok) console.error(`could not remount ${m.mountpoint}: ${res.error}`);
   }
 });
