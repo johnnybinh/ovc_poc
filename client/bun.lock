@@ -6,6 +6,7 @@
       "name": "vfs-client",
       "dependencies": {
         "koffi": "^3.4.0",
+        "node-diff3": "3.1.2",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -21,7 +22,7 @@
     "koffi",
   ],
   "packages": {
-    "@cocalc/fuse-native": ["@cocalc/fuse-native@2.4.3", "", { "dependencies": { "nanoresource": "^1.3.0", "napi-macros": "^2.0.0", "node-gyp-build": "^4.8.0" }, "hasInstallScript": true, "bin": { "fuse-native": "bin.js" } }, "sha512-oINV1aDDPHTZkIIjDFPMAGFypdoi2Vsy2OB+uPljIibcosRW/oTkDsfRUKFPcHgRx7qwVlQ4rcHH2T7mYsxTTw=="],
+    "@cocalc/fuse-native": ["@cocalc/fuse-native@2.4.3", "", { "dependencies": { "nanoresource": "^1.3.0", "napi-macros": "^2.0.0", "node-gyp-build": "^4.8.0" }, "bin": { "fuse-native": "bin.js" } }, "sha512-oINV1aDDPHTZkIIjDFPMAGFypdoi2Vsy2OB+uPljIibcosRW/oTkDsfRUKFPcHgRx7qwVlQ4rcHH2T7mYsxTTw=="],
 
     "@koromix/koffi-android-arm64": ["@koromix/koffi-android-arm64@3.4.0", "", { "os": "android", "cpu": "arm64" }, "sha512-e+zGE7f61csB9F9y/fnvpgHbcaiRs9t6aOP1SOjQiCwo2sXX77Rx7FXacMUSOYvVsz7hTRB3bp2ynGi7dI8oOA=="],
 
@@ -71,11 +72,13 @@
 
     "inherits": ["inherits@2.0.4", "", {}, "sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ=="],
 
-    "koffi": ["koffi@3.4.0", "", { "optionalDependencies": { "@koromix/koffi-android-arm64": "3.4.0", "@koromix/koffi-android-x64": "3.4.0", "@koromix/koffi-darwin-arm64": "3.4.0", "@koromix/koffi-darwin-x64": "3.4.0", "@koromix/koffi-freebsd-arm64": "3.4.0", "@koromix/koffi-freebsd-ia32": "3.4.0", "@koromix/koffi-freebsd-x64": "3.4.0", "@koromix/koffi-linux-arm": "3.4.0", "@koromix/koffi-linux-arm64": "3.4.0", "@koromix/koffi-linux-ia32": "3.4.0", "@koromix/koffi-linux-loong64": "3.4.0", "@koromix/koffi-linux-ppc64": "3.4.0", "@koromix/koffi-linux-riscv64": "3.4.0", "@koromix/koffi-linux-x64": "3.4.0", "@koromix/koffi-openbsd-arm64": "3.4.0", "@koromix/koffi-openbsd-ia32": "3.4.0", "@koromix/koffi-openbsd-x64": "3.4.0", "@koromix/koffi-win32-arm64": "3.4.0", "@koromix/koffi-win32-ia32": "3.4.0", "@koromix/koffi-win32-x64": "3.4.0" }, "hasInstallScript": true }, "sha512-JwFEg0UpPTphr2maaMcpOMAHGg84M5TFhfzMOY5t1JDwwU+erwSm6eLFhhxVELI3yr1F0g3j2BP7zi0L+1rp3Q=="],
+    "koffi": ["koffi@3.4.0", "", { "optionalDependencies": { "@koromix/koffi-android-arm64": "3.4.0", "@koromix/koffi-android-x64": "3.4.0", "@koromix/koffi-darwin-arm64": "3.4.0", "@koromix/koffi-darwin-x64": "3.4.0", "@koromix/koffi-freebsd-arm64": "3.4.0", "@koromix/koffi-freebsd-ia32": "3.4.0", "@koromix/koffi-freebsd-x64": "3.4.0", "@koromix/koffi-linux-arm": "3.4.0", "@koromix/koffi-linux-arm64": "3.4.0", "@koromix/koffi-linux-ia32": "3.4.0", "@koromix/koffi-linux-loong64": "3.4.0", "@koromix/koffi-linux-ppc64": "3.4.0", "@koromix/koffi-linux-riscv64": "3.4.0", "@koromix/koffi-linux-x64": "3.4.0", "@koromix/koffi-openbsd-arm64": "3.4.0", "@koromix/koffi-openbsd-ia32": "3.4.0", "@koromix/koffi-openbsd-x64": "3.4.0", "@koromix/koffi-win32-arm64": "3.4.0", "@koromix/koffi-win32-ia32": "3.4.0", "@koromix/koffi-win32-x64": "3.4.0" } }, "sha512-JwFEg0UpPTphr2maaMcpOMAHGg84M5TFhfzMOY5t1JDwwU+erwSm6eLFhhxVELI3yr1F0g3j2BP7zi0L+1rp3Q=="],
 
     "nanoresource": ["nanoresource@1.3.0", "", { "dependencies": { "inherits": "^2.0.4" } }, "sha512-OI5dswqipmlYfyL3k/YMm7mbERlh4Bd1KuKdMHpeoVD1iVxqxaTMKleB4qaA2mbQZ6/zMNSxCXv9M9P/YbqTuQ=="],
 
     "napi-macros": ["napi-macros@2.2.2", "", {}, "sha512-hmEVtAGYzVQpCKdbQea4skABsdXW4RUh5t5mJ2zzqowJS2OyXZTU1KhDVFhx+NlWZ4ap9mqR9TcDO3LTTttd+g=="],
+
+    "node-diff3": ["node-diff3@3.1.2", "", {}, "sha512-wUd9TWy059I8mZdH6G3LPNlAEfxDvXtn/RcyFrbqL3v34WlDxn+Mh4HDhOwWuaMk/ROVepe5tTpnGHbve6Db2g=="],
 
     "node-gyp-build": ["node-gyp-build@4.8.4", "", { "bin": { "node-gyp-build": "bin.js", "node-gyp-build-optional": "optional.js", "node-gyp-build-test": "build-test.js" } }, "sha512-LA4ZjwlnUblHVgq0oBF3Jl/6h/Nvs5fzBLwdEF4nuxnFdsfajde4WfxtJr3CaiH+F6ewcIB/q4jQ4UzPyid+CQ=="],
 

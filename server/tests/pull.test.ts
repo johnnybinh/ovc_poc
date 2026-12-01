@@ -9,6 +9,8 @@ import { flattenTree } from "../../client/src/core/merkle.ts";
 import { planUpdate } from "../../client/src/core/update.ts";
 import { Repository } from "../../client/src/storage/repository.ts";
 import { fetchBlobs, fetchHistory, push } from "../../client/src/storage/sync.ts";
+import { merge, rebase } from "../../client/src/storage/operation.ts";
+import { readCommit } from "../../client/src/storage/objects.ts";
 
 let dirs: string[] = [];
 let server: ReturnType<typeof createServer>;
@@ -130,14 +132,16 @@ test("pull refuses to overwrite local edits to files it would change", async () 
   expect(await read(bob, "src/a.js")).toBe("a2");
 });
 
-test("pull refuses when local and remote commits diverged", async () => {
+test("pullTo reports diverged histories instead of moving the branch", async () => {
   const bob = await cloneFolder();
   await put(alice, "src/a.js", "a2");
   await commitAll(alice, "alice");
   await push(alice, url);
   await put(bob, "README.md", "bob");
   await commitAll(bob, "bob");
-  await expect(bob.pullTo(await fetchHistory(bob, url))).rejects.toThrow("diverged");
+  const head = await bob.headCommit();
+  expect((await bob.pullTo(await fetchHistory(bob, url))).status).toBe("diverged");
+  expect(await bob.headCommit()).toBe(head);
 });
 
 test("mount: pull swaps changed nodes without downloading anything", async () => {
@@ -200,5 +204,78 @@ test("fetchHistory: an interrupted fetch never leaves a commit without its histo
     const messages: string[] = [];
     for await (const [, c] of bob.log()) messages.push(c.message);
     expect(messages).toEqual(["commit 4", "commit 3", "commit 2", "first"]);
+  }
+});
+
+/** Alice and Bob both commit on top of "first"; Alice pushes. Returns Bob's fetched remote tip. */
+async function bothEdit() {
+  const bob = await cloneFolder();
+  await put(alice, "src/a.js", "alice");
+  await commitAll(alice, "alice edits a");
+  await push(alice, url);
+  await put(bob, "README.md", "bob");
+  await commitAll(bob, "bob edits readme");
+  const target = await fetchHistory(bob, url);
+  expect((await bob.pullTo(target)).status).toBe("diverged");
+  return { bob, target };
+}
+
+const messages = async (repo: Repository) => (await Array.fromAsync(repo.log())).map(([, c]) => c.message);
+
+test("two people: pull --rebase then push", async () => {
+  const { bob, target } = await bothEdit();
+  expect((await rebase(bob, target, { remote: "origin", label: "origin/main" })).status).toBe("done");
+  await push(bob, url);
+  expect(await origin.headCommit()).toBe(await bob.headCommit());
+  expect(await messages(bob)).toEqual(["bob edits readme", "alice edits a", "first"]);
+  expect(await read(bob, "src/a.js")).toBe("alice");
+});
+
+test("two people: pull (merge) then push; a fresh clone gets the whole history", async () => {
+  const { bob, target } = await bothEdit();
+  const res = await merge(bob, target, { remote: "origin", label: "origin/main" });
+  expect(res.status).toBe("done");
+  await push(bob, url);
+  const tip = (await origin.headCommit())!;
+  expect((await readCommit(origin.ovc, tip)).parents?.length).toBe(2);
+
+  // alice pulls the merge as a fast-forward; a new clone has both sides
+  expect((await alice.pullTo(await fetchHistory(alice, url), (h) => fetchBlobs(alice, url, h))).status).toBe("fast-forward");
+  const carol = await cloneFolder();
+  expect(await carol.headCommit()).toBe(tip);
+  for (const side of (await readCommit(carol.ovc, tip)).parents!) expect(await carol.resolve(side.slice(0, 10))).toBe(side);
+  expect(await read(carol, "README.md")).toBe("bob");
+  expect(await read(carol, "src/a.js")).toBe("alice");
+
+  // the server still refuses a push that would drop its commits
+  await put(alice, "x", "1");
+  await commitAll(alice, "alice again");
+  await push(alice, url);
+  await put(bob, "y", "1");
+  await commitAll(bob, "bob again");
+  await expect(push(bob, url)).rejects.toThrow("has new commits on the server");
+});
+
+test("fetchHistory: an interrupted fetch of a merge history completes on the next fetch", async () => {
+  const { bob, target } = await bothEdit();
+  await merge(bob, target, { remote: "origin", label: "origin/main" });
+  await push(bob, url);
+  const tip = (await origin.headCommit())!;
+
+  const realFetch = globalThis.fetch;
+  for (let k = 1; k < 15; k++) {
+    const dave = await Repository.init(await tmp());
+    let calls = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      if (String(input).includes("/api/objects/") && ++calls > k) throw new Error("connection lost");
+      return realFetch(input, init);
+    }) as typeof fetch;
+    await fetchHistory(dave, url).catch(() => {});
+    globalThis.fetch = realFetch;
+    expect(await fetchHistory(dave, url)).toBe(tip);
+    for (const side of (await readCommit(dave.ovc, tip)).parents!) {
+      await Bun.write(join(dave.ovc, "refs/heads/main"), side + "\n");
+      expect((await messages(dave)).at(-1)).toBe("first");
+    }
   }
 });
