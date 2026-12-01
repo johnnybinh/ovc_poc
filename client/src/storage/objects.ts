@@ -1,4 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename } from "node:fs/promises";
+import { inflateRawSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { isHash, sha256 } from "../core/hash.ts";
 import type { Entry } from "../core/merkle.ts";
@@ -15,6 +17,17 @@ export type Commit = {
 export const objPath = (ovc: string, hash: string) => {
   if (!isHash(hash)) throw new Error(`invalid object hash: ${hash}`);
   return join(ovc, "objects", hash.slice(0, 2), hash.slice(2));
+};
+
+/**
+ * Reads a blob from a repository's local object store, or null. Lets a mount's BlobStore skip the
+ * network for content committed from it. node:fs and node:zlib: the daemon runs under Node, not Bun.
+ */
+export const localBlobs = (ovc: string) => async (blobId: string) => {
+  const path = objPath(ovc, blobId);
+  if (!existsSync(path)) return null;
+  // raw: Bun.deflateSync writes a headerless stream, so inflateSync would reject it
+  return new Uint8Array(inflateRawSync(new Uint8Array(readFileSync(path))));
 };
 
 /** Writes via a temp file + rename, so a crash never leaves a half-written file. */

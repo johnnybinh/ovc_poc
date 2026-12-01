@@ -2,17 +2,15 @@ import { createServer } from "net";
 import { mkdirSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
 import { join } from "path";
-import Fuse from "@cocalc/fuse-native";
+import type Fuse from "@cocalc/fuse-native";
 import { OVC_DIR, SOCK_PATH, PID_PATH, CACHE_DIR, repoDir } from "./core/ipc.ts";
-import { inflateRawSync } from "zlib";
-import { objPath } from "./storage/objects.ts";
+import { localBlobs } from "./storage/objects.ts";
 import type { Request, Response } from "./core/ipc.ts";
 import type { TreeEntry } from "./core/remote-client.ts";
 import { BlobStore } from "./core/store.ts";
 import { Checkout } from "./core/checkout.ts";
-import { fuseOps } from "./channels/fuse.ts";
-import { macosOps, macosMountOptions } from "./channels/macos.ts";
 import { mountNfs, type NfsMount } from "./channels/nfs/index.ts";
+import type { WinfspMount } from "./channels/windows.ts";
 
 mkdirSync(OVC_DIR, { recursive: true });
 mkdirSync(CACHE_DIR, { recursive: true });
@@ -22,6 +20,7 @@ interface Mount {
   mountpoint: string;
   fuse?: Fuse;
   nfs?: NfsMount;
+  winfsp?: WinfspMount;
   checkout: Checkout;
 }
 
@@ -40,18 +39,20 @@ function hashOf(s: string): string {
 
 async function handleMount(remote: string, mountpoint: string, entries?: TreeEntry[]): Promise<Response> {
   if (mounts.has(mountpoint)) return { ok: false, error: `already mounted: ${mountpoint}` };
-  mkdirSync(mountpoint, { recursive: true });
+  try {
+    mkdirSync(mountpoint, { recursive: true });
+  } catch (e) {
+    // a mountpoint left behind by a daemon that died without unmounting (e.g. kill -9)
+    if ((e as NodeJS.ErrnoException).code === "ENOTCONN") {
+      return { ok: false, error: `${mountpoint} is a stale mount from a previous daemon; run: fusermount3 -uz ${mountpoint}` };
+    }
+    throw e;
+  }
 
   // Blobs are shared by every mount of a remote; overlays (local edits) are per mount.
   // Blobs already committed from this mountpoint come off disk instead of over the network.
-  // Read with node:fs and node:zlib: this process runs under Node, so Bun.* is unavailable here.
   const ovc = repoDir(mountpoint);
-  const store = new BlobStore(remote, join(CACHE_DIR, "blobs", hashOf(remote)), async (blobId) => {
-    const path = objPath(ovc, blobId);
-    if (!existsSync(path)) return null;
-    // raw: Bun.deflateSync writes a headerless stream, so inflateSync would reject it
-    return new Uint8Array(inflateRawSync(new Uint8Array(readFileSync(path))));
-  });
+  const store = new BlobStore(remote, join(CACHE_DIR, "blobs", hashOf(remote)), localBlobs(ovc));
   let checkout: Checkout;
   try {
     // restores the saved tree (and local edits) if this mountpoint was mounted before
@@ -76,6 +77,23 @@ async function handleMount(remote: string, mountpoint: string, entries?: TreeEnt
     }
   }
 
+  if (process.platform === "win32") {
+    try {
+      // imported here so Linux and macOS never load Koffi or WinFsp
+      const { mountWinfsp } = await import("./channels/windows.ts");
+      const winfsp = await mountWinfsp(checkout, mountpoint, ovc);
+      mounts.set(mountpoint, { remote, mountpoint, winfsp, checkout });
+      saveMounts();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  // imported here so Windows, which has no FUSE, never loads fuse-native
+  const { default: Fuse } = await import("@cocalc/fuse-native");
+  const { fuseOps } = await import("./channels/fuse.ts");
+  const { macosOps, macosMountOptions } = await import("./channels/macos.ts");
   const fuse =
     process.platform === "darwin"
       ? new Fuse(mountpoint, macosOps(checkout), macosMountOptions(mountpoint))
@@ -100,9 +118,10 @@ async function handleMount(remote: string, mountpoint: string, entries?: TreeEnt
 async function handleUnmount(mountpoint: string, forget = true): Promise<Response> {
   const mount = mounts.get(mountpoint);
   if (!mount) return { ok: false, error: `not mounted: ${mountpoint}` };
-  if (mount.nfs) {
+  const other = mount.nfs ?? mount.winfsp;
+  if (other) {
     try {
-      await mount.nfs.unmount();
+      await other.unmount();
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -167,7 +186,8 @@ async function shutdown() {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-if (existsSync(SOCK_PATH)) unlinkSync(SOCK_PATH);
+// a stale unix socket file blocks listen(); Windows named pipes vanish with their process
+if (process.platform !== "win32" && existsSync(SOCK_PATH)) unlinkSync(SOCK_PATH);
 
 const server = createServer((socket) => {
   let buf = "";
@@ -193,7 +213,8 @@ server.listen(SOCK_PATH, async () => {
     ? JSON.parse(readFileSync(MOUNTS_PATH, "utf8"))
     : [];
   for (const m of saved) {
-    const res = await handleMount(m.remote, m.mountpoint);
+    // one bad saved mount (e.g. stale from a killed daemon) must not stop the others from coming back
+    const res = await handleMount(m.remote, m.mountpoint).catch((e) => ({ ok: false, error: String(e) }) as const);
     if (!res.ok) console.error(`could not remount ${m.mountpoint}: ${res.error}`);
   }
 });

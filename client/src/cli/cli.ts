@@ -61,6 +61,15 @@ function printSection(title: string, hint: string, lines: string[], paint: (s: s
 
 // ------------------------------------------------------------------ daemon and mounts
 
+/** Whether the daemon's socket is there. A named pipe (Windows) has no file to check, so ask the daemon. */
+async function socketExists(): Promise<boolean> {
+  if (process.platform !== "win32") return existsSync(SOCK_PATH);
+  return send({ cmd: "status" }).then(
+    () => true,
+    () => false,
+  );
+}
+
 async function ensureDaemon() {
   try {
     await send({ cmd: "status" });
@@ -71,11 +80,12 @@ async function ensureDaemon() {
   const proc = Bun.spawn(daemonCommand(), {
     stdio: ["ignore", "ignore", "ignore"],
     detached: true,
+    windowsHide: true,
   });
   proc.unref();
   for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    if (existsSync(SOCK_PATH)) {
+    if (await socketExists()) {
       try {
         await send({ cmd: "status" });
         return;
@@ -182,7 +192,7 @@ const commands: Record<string, Command> = {
       // the service manager owns the process from here, so stop the one we spawned and
       // wait for it to drop the socket: otherwise it unlinks the new daemon's socket
       if (await send({ cmd: "shutdown" }).catch(() => null)) {
-        for (let i = 0; i < 100 && existsSync(SOCK_PATH); i++) await new Promise((r) => setTimeout(r, 100));
+        for (let i = 0; i < 100 && (await socketExists()); i++) await new Promise((r) => setTimeout(r, 100));
       }
       for (const line of await (sub === "install" ? install() : uninstall())) console.log(line);
       return 0;
@@ -204,7 +214,7 @@ const commands: Record<string, Command> = {
     const code = report(await send({ cmd: "shutdown" }));
     if (sub === "stop") return code;
     // the new daemon remounts what the old one had, from ~/.ovc/mounts.json
-    for (let i = 0; i < 50 && existsSync(SOCK_PATH); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 50 && (await socketExists()); i++) await new Promise((r) => setTimeout(r, 100));
     await ensureDaemon();
     return 0;
   },
