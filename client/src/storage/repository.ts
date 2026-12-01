@@ -141,11 +141,11 @@ export class Repository {
 
   async listBranches(): Promise<{ current: string | null; branches: string[] }> {
     const current = await this.currentBranch();
-    const entries = await readdir(join(this.ovc, "refs", "heads"), { recursive: true, withFileTypes: true })
-      .catch(() => []);
+    const heads = join(this.ovc, "refs", "heads");
+    const entries = await readdir(heads, { recursive: true, withFileTypes: true }).catch(() => []);
     const branches = entries
       .filter((e) => e.isFile() && !e.name.startsWith("."))
-      .map((e) => e.name)
+      .map((e) => relative(heads, join(e.parentPath, e.name)).replace(/\\/g, "/"))
       .sort();
     return { current, branches };
   }
@@ -367,6 +367,7 @@ export class Repository {
     }
     const clobbered = untracked.filter((p) => touched.has(p));
     if (clobbered.length) throw new Error(`pull would overwrite untracked files: ${clobbered.join(", ")}`);
+    await this.assertNothingBuried(update);
 
     if (this.applier) {
       await this.applier(update); // a mount: the daemon swaps tree nodes, content downloads on open
@@ -391,6 +392,37 @@ export class Repository {
     await index.save();
     await this.moveHead(target);
     return { status: "fast-forward", from: head, to: target, changes, update };
+  }
+
+  /**
+   * Refuses, before anything changes, when writing `update` would remove a file it doesn't list:
+   * one inside a directory that becomes a file, or a file where a directory has to be created.
+   */
+  private async assertNothingBuried(update: Update): Promise<void> {
+    const deleted = new Set(update.deletes);
+    const buried: string[] = [];
+    // every file, ignored ones included: those would be lost just the same
+    const mounted = this.lister ? [...(await this.lister(() => false)).keys()] : null;
+    const isFile = async (path: string) =>
+      mounted ? mounted.includes(path) : !!(await stat(join(this.root, path)).catch(() => null))?.isFile();
+    const filesUnder = async (dir: string) => {
+      if (mounted) return mounted.filter((f) => f.startsWith(`${dir}/`));
+      const found = await readdir(join(this.root, dir), { recursive: true, withFileTypes: true }).catch(() => []);
+      return found
+        .filter((d) => !d.isDirectory())
+        .map((d) => relative(this.root, join(d.parentPath, d.name)).replace(/\\/g, "/"));
+    };
+    for (const { path } of update.writes) {
+      const parts = path.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const parent = parts.slice(0, i).join("/");
+        if (!deleted.has(parent) && (await isFile(parent))) buried.push(parent);
+      }
+      buried.push(...(await filesUnder(path)).filter((f) => !deleted.has(f)));
+    }
+    if (buried.length) {
+      throw new Error(`would delete files that are in the way: ${[...new Set(buried)].join(", ")}\nmove them first`);
+    }
   }
 
   /** Points the current branch (or a detached HEAD) at `commit`. */

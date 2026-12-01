@@ -148,6 +148,9 @@ export function fuseOps(co: Checkout): Fuse.OPERATIONS {
     async truncate(path, size, cb) {
       try {
         const file = co.file(path);
+        // truncating to the current size changes nothing, so don't download the file for it
+        // (the CLI does this on macOS after a pull, to make the kernel notice the new size)
+        if (!file.materialized && size === file.size) return cb(0);
         truncateSync(await co.materialize(file), size);
         co.markDirty(file);
         cb(0);

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { rm, truncate } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { daemonCommand, install, uninstall } from "./boot.ts";
 import { diffTrees, type Change } from "../core/diff.ts";
@@ -107,6 +107,18 @@ function report(res: Response): number {
   return 0;
 }
 
+/**
+ * A mountpoint with symlinks in its parents resolved. A shell reports the resolved path as its
+ * cwd (macOS: /tmp is /private/tmp), so mounts have to be registered under it to be recognized.
+ */
+function canonical(path: string): string {
+  try {
+    return join(realpathSync(dirname(path)), basename(path)); // not the mountpoint itself: it may not exist yet
+  } catch {
+    return path;
+  }
+}
+
 /** The mount that contains `cwd`, or null when there is none or the daemon isn't running. */
 async function mountOf(cwd: string): Promise<string | null> {
   const res = await send({ cmd: "status" }).catch(() => null);
@@ -133,6 +145,11 @@ function mountRepo(mountpoint: string): Repository {
     async (update) => {
       const res = await send({ cmd: "update", mountpoint, update });
       if (!res.ok) throw new Error(res.error);
+      // macOS keeps the old size of a file the daemon replaced and cuts reads off there. A
+      // truncate to the new size, made through the mount, is what updates the kernel.
+      if (process.platform === "darwin") {
+        for (const w of update.writes) await truncate(join(mountpoint, w.path), w.size).catch(() => {}); // NFS is read-only
+      }
     },
   );
 }
@@ -148,7 +165,7 @@ type Command = (args: string[], cwd: string) => Promise<number>;
 const commands: Record<string, Command> = {
   async clone([url, target], cwd) {
     if (!url || !target) throw new Error("usage: ovc clone <url> <mountpoint>");
-    const mountpoint = resolve(cwd, target);
+    const mountpoint = canonical(resolve(cwd, target));
     const ovc = repoDir(mountpoint);
     let repo: Repository;
     if (existsSync(join(ovc, "HEAD"))) {
@@ -181,7 +198,7 @@ const commands: Record<string, Command> = {
 
   async rm([target], cwd) {
     if (!target) throw new Error("usage: ovc rm <mountpoint>");
-    return report(await send({ cmd: "unmount", mountpoint: resolve(cwd, target) }));
+    return report(await send({ cmd: "unmount", mountpoint: canonical(resolve(cwd, target)) }));
   },
 
   async daemon([sub = "status"]) {
