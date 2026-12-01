@@ -1,14 +1,12 @@
 import { sha256 } from "../core/hash.ts";
+import { ancestors, parentsOf } from "../core/merge.ts";
 import { treeHash, type Entry } from "../core/merkle.ts";
 import { hasObject, readCommit, readCompressed, readTree, writeRaw, type Commit } from "./objects.ts";
 import type { Repository } from "./repository.ts";
 
-/** True when `ancestor` is null (empty branch) or is `commit` or one of its parents. */
+/** True when `ancestor` is null (empty branch) or is `commit` or one of its ancestors. */
 export async function hasAncestor(ovc: string, commit: string, ancestor: string | null): Promise<boolean> {
-  for (let h: string | null = commit; h; h = (await readCommit(ovc, h)).parent) {
-    if (h === ancestor) return true;
-  }
-  return ancestor === null;
+  return ancestor === null || (await ancestors(commit, (h) => readCommit(ovc, h))).has(ancestor);
 }
 
 /** Every commit, tree and blob reachable from `commitHash`, stopping at `stopAtCommit`. */
@@ -29,11 +27,18 @@ export async function collectReachableObjects(
     }
   }
 
-  for (let cur: string | null = commitHash; cur && cur !== stopAtCommit && !hashes.has(cur); ) {
+  // a merge commit's second parent may not lead through `stopAtCommit`, so skip everything it reaches
+  const load = (h: string) => readCommit(repo.ovc, h);
+  // a remote commit we don't have means the push will be refused anyway; send everything like before
+  const known = stopAtCommit && (await hasObject(repo.ovc, stopAtCommit));
+  const remote = known ? await ancestors(stopAtCommit, load) : new Set<string>();
+  for (const queue = [commitHash]; queue.length; ) {
+    const cur = queue.pop()!;
+    if (remote.has(cur) || hashes.has(cur)) continue;
     hashes.add(cur);
-    const commit = await readCommit(repo.ovc, cur);
+    const commit = await load(cur);
     await walkTree(commit.treeHash);
-    cur = commit.parent;
+    queue.push(...parentsOf(commit));
   }
   return hashes;
 }
@@ -141,15 +146,32 @@ export async function fetchHistory(repo: Repository, remoteUrl: string, branch =
   };
   // download missing commits first, then store them parent-first: a stored commit always has its
   // whole history, so an interrupted fetch can't make the next one stop early
-  const missing: { hash: string; bytes: Uint8Array<ArrayBuffer>; commit: Commit }[] = [];
-  for (let h: string | null = commit; h && !(await hasObject(repo.ovc, h)); ) {
+  const missing = new Map<string, { bytes: Uint8Array<ArrayBuffer>; commit: Commit }>();
+  for (const queue = [commit]; queue.length; ) {
+    const h = queue.pop()!;
+    if (missing.has(h) || (await hasObject(repo.ovc, h))) continue;
     const { bytes, json } = await get(h, (b) => sha256(b));
-    missing.push({ hash: h, bytes, commit: json as Commit });
-    h = (json as Commit).parent;
+    missing.set(h, { bytes, commit: json as Commit });
+    queue.push(...parentsOf(json as Commit));
   }
-  for (const { hash, bytes, commit: c } of missing.reverse()) {
-    await getTree(c.treeHash);
-    await writeRaw(repo.ovc, hash, bytes);
+  // post-order walk, iterative so a long history can't overflow the stack
+  const stored = new Set<string>();
+  for (const stack = [commit]; stack.length; ) {
+    const h = stack[stack.length - 1]!;
+    const m = missing.get(h);
+    if (!m || stored.has(h)) {
+      stack.pop();
+      continue;
+    }
+    const pending = parentsOf(m.commit).filter((p) => missing.has(p) && !stored.has(p));
+    if (pending.length) {
+      stack.push(...pending);
+      continue;
+    }
+    stack.pop();
+    stored.add(h);
+    await getTree(m.commit.treeHash);
+    await writeRaw(repo.ovc, h, m.bytes);
   }
   return commit;
 }

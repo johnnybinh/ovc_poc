@@ -27,6 +27,7 @@ const guarded =
   (ctx) =>
     handle(ctx).catch((e) => badRequest((e as Error).message));
 
+// merge commits are shown against their first parent, like `git diff <merge>^`
 const parentTreeOf = async (repo: Repository, commit: Commit) =>
   commit.parent ? (await readCommit(repo.ovc, commit.parent)).treeHash : null;
 

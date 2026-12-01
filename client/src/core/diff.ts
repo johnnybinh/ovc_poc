@@ -134,22 +134,22 @@ export async function traceDiffTrees(
 }
 
 /** Finds a blob hash at path by walking trees. */
-export async function findBlobHash(
-  treeHash: string | null,
-  path: string,
-  load: TreeLoader,
-): Promise<string | null> {
-  if (!treeHash) return null;
-  const parts = path.split("/");
+/** The entry at `path` in a tree, or null. */
+export async function findEntry(treeHash: string | null, path: string, load: TreeLoader): Promise<Entry | null> {
+  let entry: Entry | undefined;
   let cur = treeHash;
-  for (let i = 0; i < parts.length; i++) {
-    const entry = (await load(cur)).find((e) => e.name === parts[i]);
+  for (const part of path.split("/")) {
+    if (!cur) return null;
+    entry = (await load(cur)).find((e) => e.name === part);
     if (!entry) return null;
-    if (i === parts.length - 1) return entry.type === "blob" ? entry.hash : null;
-    if (entry.type !== "tree") return null;
-    cur = entry.hash;
+    cur = entry.type === "tree" ? entry.hash : null;
   }
-  return null;
+  return entry ?? null;
+}
+
+export async function findBlobHash(treeHash: string | null, path: string, load: TreeLoader): Promise<string | null> {
+  const e = await findEntry(treeHash, path, load);
+  return e?.type === "blob" ? e.hash : null;
 }
 
 /** Above this many cells the LCS table is too big; fall back to "delete all, add all". */
