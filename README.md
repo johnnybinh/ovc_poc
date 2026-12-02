@@ -59,8 +59,7 @@ through the per-user `Run` registry key (no admin needed). Set
 `client/src/channels/windows.ts`.
 
 POC limits: the first read of a file not yet cached blocks every other file
-operation until its download ends; file names are case-sensitive; and a
-console window appears at logon.
+operation until its download ends; and file names are case-sensitive.
 
 ## Setup
 
