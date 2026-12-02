@@ -1,0 +1,27 @@
+name: ovc
+
+services:
+  server:
+    image: ghcr.io/johnnybinh/ovc_poc/server:latest
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    env_file: .env
+    environment:
+      PORT: ${PORT}
+    # The server has no authentication: publish on loopback only.
+    # Reach it from your machine with: ssh -L 3000:127.0.0.1:3000 <user>@<host>
+    ports:
+      - "127.0.0.1:${PORT}:${PORT}"
+    volumes:
+      - ovc-data:/data
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/api/status').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  ovc-data:

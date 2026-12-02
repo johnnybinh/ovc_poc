@@ -1,0 +1,7 @@
+# Used by server/Dockerfile (build context = repo root)
+**
+!server/package.json
+!server/bun.lock
+!server/src/**
+!client/src/core/**
+!client/src/storage/**
