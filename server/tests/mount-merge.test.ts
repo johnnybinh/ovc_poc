@@ -38,7 +38,7 @@ beforeEach(async () => {
   alice = await Repository.init(await tmp());
   await alice.setRemote("origin", url);
   await commitFiles(alice, "first", { "shared.txt": "1\n2\n3\n4\n5\n", "logo": "base\0", "big/never-read": "huge", "mine.txt": "m" });
-  await push(alice, url);
+  await push(alice.ovc, await alice.headCommit(), url);
 });
 afterEach(async () => {
   server.stop();
@@ -49,7 +49,7 @@ afterEach(async () => {
 async function mountClone() {
   const bob = await Repository.init(await tmp(), await tmp().then((d) => join(d, "repo")));
   await bob.setRemote("origin", url);
-  const head = await fetchHistory(bob, url);
+  const head = await fetchHistory(bob.ovc, url);
   const overlay = await tmp();
   const store = new BlobStore(url, await tmp(), async (id) => ((await hasObject(bob.ovc, id)) ? readBlob(bob.ovc, id) : null));
   const co = new Checkout(store, overlay, bob.root);
@@ -91,8 +91,8 @@ async function diverge() {
   await m.repo.commit("bob");
   await m.dropOverlays();
   await commitFiles(alice, "alice", { "shared.txt": "1\nalice\n3\n4\n5\n", logo: "alice\0", "new.txt": "from alice" });
-  await push(alice, url);
-  const target = await fetchHistory(m.repo, url);
+  await push(alice.ovc, await alice.headCommit(), url);
+  const target = await fetchHistory(m.repo.ovc, url);
   return { ...m, target };
 }
 
@@ -127,7 +127,7 @@ for (const kind of ["merge", "rebase"] as const) {
     expect(await repo.statusDetailed()).toEqual({ staged: [], unstaged: [], untracked: [] });
     expect(co.file("/shared.txt").materialized).toBe(false);
     expect(await read("shared.txt")).toBe("1\nboth\n3\n4\n5\n"); // served from the object store
-    await push(repo, url);
+    await push(repo.ovc, await repo.headCommit(), url);
     expect(await origin.headCommit()).toBe(await repo.headCommit());
   });
 
@@ -155,9 +155,9 @@ test("mount: a change that would bury a file is refused before anything changes"
   const { repo, co, edit, read } = await mountClone();
   await rm(join(alice.root, "mine.txt"));
   await commitFiles(alice, "file to dir", { "slot/inner": "x" });
-  await push(alice, url);
+  await push(alice.ovc, await alice.headCommit(), url);
   co.createFile("/slot", 0o644); // an untracked file where the directory has to go
-  await expect(repo.pullTo(await fetchHistory(repo, url))).rejects.toThrow("slot");
+  await expect(repo.pullTo(await fetchHistory(repo.ovc, url))).rejects.toThrow("slot");
   expect(await read("mine.txt")).toBe("m"); // not even the deletions happened
   expect(co.file("/slot").materialized).toBe(true);
 });

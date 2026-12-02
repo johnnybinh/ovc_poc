@@ -9,6 +9,7 @@ import type { Request, Response } from "./core/ipc.ts";
 import type { TreeEntry } from "./core/remote-client.ts";
 import { BlobStore } from "./core/store.ts";
 import { Checkout } from "./core/checkout.ts";
+import { fetchBlobs, fetchHistory, push } from "./storage/sync.ts";
 import { mountNfs, type NfsMount } from "./channels/nfs/index.ts";
 import type { WinfspMount } from "./channels/windows.ts";
 
@@ -165,6 +166,12 @@ async function handle(req: Request): Promise<Response> {
       return handleUnmount(req.mountpoint);
     case "status":
       return { ok: true, mounts: [...mounts.values()].map(({ remote, mountpoint }) => ({ remote, mountpoint })) };
+    case "push":
+      return { ok: true, result: await push(req.ovc, req.commit, req.remote, req.branch) };
+    case "fetch":
+      return { ok: true, result: await fetchHistory(req.ovc, req.remote, req.branch) };
+    case "blobs":
+      return { ok: true, result: await fetchBlobs(req.ovc, req.remote, req.hashes) };
     case "shutdown":
       setTimeout(shutdown, 50); // after the reply is written
       return { ok: true };

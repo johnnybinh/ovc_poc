@@ -13,6 +13,8 @@ import { Repository } from "../../client/src/storage/repository.ts";
 import { hasAncestor } from "../../client/src/storage/sync.ts";
 import { childPath } from "../../client/src/core/util.ts";
 import { HTML_DASHBOARD } from "./dashboard.ts";
+import { Store } from "./db.ts";
+import { hostedHandler } from "./hosted.ts";
 
 const PORT = Number(process.env.PORT || 3000);
 
@@ -263,6 +265,7 @@ async function object({ cwd, url }: Ctx) {
 // ------------------------------------------------------------------ server
 
 const ROUTES: Record<string, Route> = {
+  "/api/health": { handle: async () => Response.json({ ok: true }) },
   "/api/status": { handle: status },
   "/api/init": { method: "POST", handle: guarded(init) },
   "/api/commits": { handle: commits },
@@ -283,12 +286,20 @@ async function logRequest(req: Request, url: URL, res: Response) {
   console.log(line);
 }
 
-export function createServer(cwd = process.cwd(), port = PORT, log = false) {
+type Hosted = ReturnType<typeof hostedHandler>;
+
+/**
+ * Without `hosted`: one repository at `cwd`, no accounts (local use, SSH tunnel).
+ * With it: many users and repos at /<owner>/<repo>/api/..., and the single-repo API is off.
+ */
+export function createServer(cwd = process.cwd(), port = PORT, log = false, hosted?: Hosted) {
   return Bun.serve({
     port,
     async fetch(req) {
       const url = new URL(req.url);
-      const res = await dispatch(req, url);
+      const res = hosted
+        ? ((await hosted(req, url)) ?? Response.json({ error: "Not Found" }, { status: 404 }))
+        : await dispatch(req, url);
       if (log) await logRequest(req, url, res);
       return res;
     },
@@ -308,11 +319,19 @@ export function createServer(cwd = process.cwd(), port = PORT, log = false) {
 
 if (import.meta.main) {
   // usage: bun src/index.ts [<repo dir>]  (defaults to the current directory)
+  // with MONGODB_URI set, <repo dir> is the data folder holding every hosted repo
   const repoDir = process.argv[2] ?? process.cwd();
-  const server = createServer(repoDir, PORT, true);
-  console.log(`🚀 OVC Server listening on http://localhost:${server.port}`);
-  console.log(`Serving repository at: ${repoDir}`);
-  Repository.find(repoDir).catch(() =>
-    console.log(`⚠️  ${repoDir} is not an ovc repository; requests will fail. Pass a repo folder: bun src/index.ts <repo>`),
-  );
+  if (process.env.MONGODB_URI) {
+    const store = await Store.connect(process.env.MONGODB_URI);
+    const server = createServer(repoDir, PORT, true, hostedHandler(store, repoDir));
+    console.log(`🚀 OVC Server (hosted, MongoDB) listening on http://localhost:${server.port}`);
+    console.log(`Repository data in: ${repoDir}/repos`);
+  } else {
+    const server = createServer(repoDir, PORT, true);
+    console.log(`🚀 OVC Server listening on http://localhost:${server.port}`);
+    console.log(`Serving repository at: ${repoDir}`);
+    Repository.find(repoDir).catch(() =>
+      console.log(`⚠️  ${repoDir} is not an ovc repository; requests will fail. Pass a repo folder: bun src/index.ts <repo>`),
+    );
+  }
 }

@@ -32,6 +32,10 @@ export type Operation = {
   squash?: boolean; // `todo` and `current` hold the one commit that stands for the whole range
 };
 
+/** How blobs reach the object store. The CLI points it at the daemon; tests and library use call the server. */
+let downloadBlobs = (ovc: string, url: string, hashes: string[]): Promise<unknown> => fetchBlobs(ovc, url, hashes);
+export const setBlobDownloader = (f: typeof downloadBlobs) => void (downloadBlobs = f);
+
 const opPath = (repo: Repository) => join(repo.ovc, "OPERATION.json");
 
 export async function readOperation(repo: Repository): Promise<Operation | null> {
@@ -59,7 +63,7 @@ async function mergeIO(
     readBlob: async (h) => {
       const held = memory?.blobs.get(h);
       if (held) return held;
-      if (url && !(await hasObject(repo.ovc, h))) await fetchBlobs(repo, url, [h]);
+      if (url && !(await hasObject(repo.ovc, h))) await downloadBlobs(repo.ovc, url, [h]);
       return readBlob(repo.ovc, h);
     },
     writeBlob: async (bytes) => {
@@ -73,7 +77,7 @@ async function mergeIO(
 
 async function fetcher(repo: Repository, remote: string | null) {
   const url = remote ? await repo.getRemote(remote) : null;
-  return url ? (hashes: string[]) => fetchBlobs(repo, url, hashes) : undefined;
+  return url ? (hashes: string[]) => downloadBlobs(repo.ovc, url, hashes) : undefined;
 }
 
 /**

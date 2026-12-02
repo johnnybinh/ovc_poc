@@ -2,26 +2,47 @@ name: ovc
 
 services:
   server:
+    # CI pushes this tag to GHCR; ./deploy.sh without a registry login builds it locally and loads it on the VPS
     image: ghcr.io/johnnybinh/ovc_poc/server:latest
+    pull_policy: missing
     build:
       context: .
       dockerfile: server/Dockerfile
     env_file: .env
     environment:
       PORT: ${PORT}
-    # The server has no authentication: publish on loopback only.
-    # Reach it from your machine with: ssh -L 3000:127.0.0.1:3000 <user>@<host>
+      # set: hosted mode, many users and repos with tokens; unset: one repo, no accounts
+      MONGODB_URI: ${MONGODB_URI:-}
+    # Loopback only: put an HTTPS proxy in front before opening it to the internet (tokens travel in headers).
+    # Until then reach it from your machine with: ssh -p <ssh port> -N -L 3000:127.0.0.1:3000 <user>@<host>
     ports:
       - "127.0.0.1:${PORT}:${PORT}"
     volumes:
       - ovc-data:/data
     healthcheck:
-      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/api/status').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       start_period: 10s
+      retries: 3
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:8
+    # no published port: only the server reaches it, over the compose network
+    volumes:
+      - ovc-mongo:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
       retries: 3
     restart: unless-stopped
 
 volumes:
   ovc-data:
+  ovc-mongo:

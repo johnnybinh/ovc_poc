@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rename } from "node:fs/promises";
-import { inflateRawSync } from "node:zlib";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { isHash, sha256 } from "../core/hash.ts";
 import type { Entry } from "../core/merkle.ts";
@@ -34,25 +34,25 @@ export const localBlobs = (ovc: string) => async (blobId: string) => {
 /** Writes via a temp file + rename, so a crash never leaves a half-written file. */
 export async function writeAtomic(path: string, data: string | Uint8Array<ArrayBuffer>) {
   const tmp = `${path}.tmp-${process.pid}-${Math.random()}`;
-  await Bun.write(tmp, data);
+  await writeFile(tmp, data);
   await rename(tmp, path);
 }
 
 export async function hasObject(ovc: string, hash: string): Promise<boolean> {
-  return Bun.file(objPath(ovc, hash)).exists();
+  return existsSync(objPath(ovc, hash));
 }
 
 /** Reads the stored (deflated) bytes of an object. */
 export async function readCompressed(ovc: string, hash: string): Promise<Uint8Array<ArrayBuffer>> {
-  const file = Bun.file(objPath(ovc, hash));
-  if (!(await file.exists())) throw new Error(`object not found: ${hash}`);
-  return file.bytes();
+  const path = objPath(ovc, hash);
+  if (!existsSync(path)) throw new Error(`object not found: ${hash}`);
+  return new Uint8Array(await readFile(path));
 }
 
 /** Stores already-deflated bytes under `hash`. Content-addressed, so existing objects are skipped. */
 export async function writeCompressed(ovc: string, hash: string, compressedBytes: Uint8Array<ArrayBuffer>) {
   const path = objPath(ovc, hash);
-  if (await Bun.file(path).exists()) return;
+  if (existsSync(path)) return;
   await mkdir(dirname(path), { recursive: true });
   await writeAtomic(path, compressedBytes);
 }
@@ -60,11 +60,11 @@ export async function writeCompressed(ovc: string, hash: string, compressedBytes
 /** Deflates and stores `bytes` under `hash`. */
 export async function writeRaw(ovc: string, hash: string, bytes: Uint8Array<ArrayBuffer>) {
   if (await hasObject(ovc, hash)) return;
-  await writeCompressed(ovc, hash, Bun.deflateSync(bytes));
+  await writeCompressed(ovc, hash, new Uint8Array(deflateRawSync(bytes)));
 }
 
 export async function readRaw(ovc: string, hash: string): Promise<Uint8Array> {
-  return Bun.inflateSync(await readCompressed(ovc, hash));
+  return new Uint8Array(inflateRawSync(await readCompressed(ovc, hash)));
 }
 
 export const writeBlob = writeRaw;

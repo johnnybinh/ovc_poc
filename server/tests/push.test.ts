@@ -26,7 +26,7 @@ test("push: transfers missing Merkle objects and updates remote ref", async () =
     const c1 = (await clientRepo.commit("commit 1"))!;
 
     // 3. Push to remote server
-    const p1 = await push(clientRepo, remoteUrl, "main");
+    const p1 = await push(clientRepo.ovc, await clientRepo.headCommit(), remoteUrl, "main");
     expect(p1.pushed).toBe(true);
     expect(p1.objectsCount).toBeGreaterThan(0);
 
@@ -39,7 +39,7 @@ test("push: transfers missing Merkle objects and updates remote ref", async () =
     expect(remoteEntries.map((e) => e.name)).toEqual(["a.txt", "b.txt"]);
 
     // 4. Push again without changes -> up-to-date
-    const p2 = await push(clientRepo, remoteUrl, "main");
+    const p2 = await push(clientRepo.ovc, await clientRepo.headCommit(), remoteUrl, "main");
     expect(p2.pushed).toBe(false);
     expect(p2.message).toBe("Everything up-to-date");
 
@@ -49,7 +49,7 @@ test("push: transfers missing Merkle objects and updates remote ref", async () =
     const c2 = (await clientRepo.commit("commit 2"))!;
 
     // 6. Push 2nd commit -> only transfers modified blob, new tree, new commit (b.txt is reused!)
-    const p3 = await push(clientRepo, remoteUrl, "main");
+    const p3 = await push(clientRepo.ovc, await clientRepo.headCommit(), remoteUrl, "main");
     expect(p3.pushed).toBe(true);
     // Transferred objects should be 3: 1 modified blob (a.txt), 1 new root tree, 1 new commit
     expect(p3.objectsCount).toBe(3);
@@ -64,7 +64,7 @@ test("push: transfers missing Merkle objects and updates remote ref", async () =
       await Bun.write(join(otherDir, "x.txt"), "x");
       await other.add(["."]);
       await other.commit("unrelated");
-      await expect(push(other, remoteUrl, "main")).rejects.toThrow("has new commits on the server");
+      await expect(push(other.ovc, await other.headCommit(), remoteUrl, "main")).rejects.toThrow("has new commits on the server");
       expect(await serverRepo.headCommit()).toBe(c2);
     } finally {
       await rm(otherDir, { recursive: true, force: true });
@@ -86,9 +86,9 @@ test("push uploads every level of nested folders", async () => {
     await Bun.write(join(clientDir, "a/b/c/deep.txt"), "deep");
     await clientRepo.add(["."]);
     await clientRepo.commit("nested");
-    await push(clientRepo, `http://localhost:${server.port}`, "main");
+    await push(clientRepo.ovc, await clientRepo.headCommit(), `http://localhost:${server.port}`, "main");
     // every object the commit reaches must exist on the server
-    for (const h of await collectReachableObjects(clientRepo, (await clientRepo.headCommit())!)) {
+    for (const h of await collectReachableObjects(clientRepo.ovc, (await clientRepo.headCommit())!)) {
       expect(await hasObject(serverRepo.ovc, h)).toBe(true);
     }
   } finally {
