@@ -169,6 +169,8 @@ async function handle(req: Request): Promise<Response> {
       setTimeout(shutdown, 50); // after the reply is written
       return { ok: true };
   }
+  // an older daemon still running after an upgrade lands here for commands it doesn't know
+  return { ok: false, error: `daemon doesn't support '${(req as { cmd: string }).cmd}'; run ovc daemon restart` };
 }
 
 async function shutdown() {
