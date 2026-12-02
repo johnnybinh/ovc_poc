@@ -5,12 +5,28 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { daemonCommand, install, uninstall } from "./boot.ts";
 import { diffTrees, type Change } from "../core/diff.ts";
+import type { Conflict } from "../core/merge.ts";
 import { ignoredPath } from "../core/ignore.ts";
 import { repoDir, send, SOCK_PATH, type Response } from "../core/ipc.ts";
 import { fileMode, flattenTree, type Entry, type TreeLoader, type WorkFile } from "../core/merkle.ts";
 import type { TreeEntry } from "../core/remote-client.ts";
 import { childPath } from "../core/util.ts";
 import { readCommit, writeAtomic } from "../storage/objects.ts";
+import {
+  abort,
+  checkoutSide,
+  continueRebase,
+  dryRun,
+  finishMerge,
+  isPending,
+  merge,
+  NEEDS_ADD,
+  readOperation,
+  rebase,
+  skipRebase,
+  type DryRun,
+  type OpResult,
+} from "../storage/operation.ts";
 import { Repository } from "../storage/repository.ts";
 import { fetchBlobs, fetchHistory, push } from "../storage/sync.ts";
 
@@ -35,7 +51,24 @@ version control (inside a mount, or in a plain folder after ovc init):
   checkout [-b] <target>   switch to a branch or restore a commit (plain folders only)
   remote add <name> <url>  add a remote repository server
   push [<remote>] [<branch>] push commits and Merkle objects to remote
-  pull [<remote>] [<branch>] fetch new commits and update only the files that changed`;
+  pull [--rebase] [<remote>] [<branch>]
+                           fetch new commits; when both sides have new commits, merge them
+                           (or replay yours on top with --rebase)
+  merge [--dry-run] <branch|commit>
+                           join another history into this branch with a two-parent commit
+  merge --abort            undo a merge stopped at a conflict
+  rebase [--dry-run] <upstream>
+                           replay this branch's commits on top of <upstream>
+  rebase --squash [-m <message>] [--dry-run] <upstream>
+                           combine this branch's commits into one on top of <upstream>
+                           (git calls this 'merge --squash')
+  rebase --continue|--skip|--abort
+                           go on after fixing a conflict, drop the conflicted commit,
+                           or undo the whole rebase
+  checkout --ours|--theirs <path>...
+                           take one side of a conflicted file (then commit or --continue)
+
+during a rebase, "ours" (the first side of a conflict) is <upstream> and "theirs" is your commit`;
 
 const color = {
   bold: (s: string) => `\x1b[1m${s}\x1b[0m`,
@@ -160,6 +193,20 @@ async function openRepo(cwd: string): Promise<Repository> {
   return mountpoint ? mountRepo(mountpoint) : Repository.find(cwd);
 }
 
+/** After new commits in a mount, the daemon can drop its copies of committed files. */
+async function dropOverlays(repo: Repository, cwd: string) {
+  const mountpoint = await mountOf(cwd);
+  if (!mountpoint) return;
+  const files = (await repo.getIndex()).list().map((e) => ({ repoPath: e.path, hash: e.hash }));
+  await send({ cmd: "committed", mountpoint, files }).catch(() => null);
+}
+
+/** Reports how a merge or rebase ended, telling the daemon first when it made commits. */
+async function finishOp(res: OpResult, kind: "merge" | "rebase", repo: Repository, cwd: string): Promise<number> {
+  if (res.status === "done") await dropOverlays(repo, cwd);
+  return reportOp(res, kind);
+}
+
 type Command = (args: string[], cwd: string) => Promise<number>;
 
 const commands: Record<string, Command> = {
@@ -254,6 +301,16 @@ const commands: Record<string, Command> = {
 
   async status(_args, cwd) {
     const repo = await openRepo(cwd);
+    const op = await readOperation(repo);
+    if (op) {
+      const what = op.kind === "merge"
+        ? `merging ${op.theirs!.slice(0, 7)}`
+        : op.squash ? `squashing onto ${op.upstream}` : `rebasing onto ${op.upstream}, stopped at ${op.current?.slice(0, 7)}`;
+      console.log(color.yellow(`You are ${what}.`));
+      const next = op.kind === "merge" ? "ovc commit" : "ovc rebase --continue";
+      printSection("Unmerged paths:", `fix them, then run "${next}", or "ovc ${op.kind} --abort"`,
+        op.conflicts.filter(isPending).map(describeConflict), color.red);
+    }
     const { staged, unstaged, untracked } = await repo.statusDetailed();
     if (!staged.length && !unstaged.length && !untracked.length) {
       console.log("nothing to commit, working tree clean");
@@ -275,16 +332,18 @@ const commands: Record<string, Command> = {
 
   async commit(args, cwd) {
     const { values } = parseArgs({ args, options: { message: { type: "string", short: "m" } } });
+    const repo = await openRepo(cwd);
+    const op = await readOperation(repo);
+    if (op?.kind === "merge") {
+      const hash = await finishMerge(repo, op, values.message);
+      await dropOverlays(repo, cwd);
+      console.log(`[${hash.slice(0, 7)}] ${values.message?.trim() || op.message}`);
+      return 0;
+    }
     if (!values.message?.trim()) throw new Error("commit message required: ovc commit -m <message>");
-    const mountpoint = await mountOf(cwd);
-    const repo = mountpoint ? mountRepo(mountpoint) : await Repository.find(cwd);
     const hash = await repo.commit(values.message);
     console.log(hash ? `[${hash.slice(0, 7)}] ${values.message}` : "nothing to commit, working tree clean");
-    if (hash && mountpoint) {
-      // the committed content is in the object store now, so the mount can drop its overlay copies
-      const files = (await repo.getIndex()).list().map((e) => ({ repoPath: e.path, hash: e.hash }));
-      await send({ cmd: "committed", mountpoint, files }).catch(() => null);
-    }
+    if (hash) await dropOverlays(repo, cwd);
     return 0;
   },
 
@@ -293,7 +352,8 @@ const commands: Record<string, Command> = {
     let any = false;
     for await (const [hash, c] of repo.log()) {
       any = true;
-      console.log(`commit ${hash}\nAuthor: ${c.author}\nDate:   ${new Date(c.timestamp).toISOString()}\n\n    ${c.message}\n`);
+      const merge = c.parents ? `Merge: ${c.parents.map((p) => p.slice(0, 7)).join(" ")}\n` : "";
+      console.log(`commit ${hash}\n${merge}Author: ${c.author}\nDate:   ${new Date(c.timestamp).toISOString()}\n\n    ${c.message}\n`);
     }
     if (!any) console.log("no commits yet");
     return 0;
@@ -381,9 +441,16 @@ const commands: Record<string, Command> = {
     const repo = await openRepo(cwd);
     const { values, positionals } = parseArgs({
       args,
-      options: { branch: { type: "boolean", short: "b" } },
+      options: { branch: { type: "boolean", short: "b" }, ours: { type: "boolean" }, theirs: { type: "boolean" } },
       allowPositionals: true,
     });
+    if (values.ours || values.theirs) {
+      if ((values.ours && values.theirs) || values.branch || !positionals.length) {
+        throw new Error("usage: ovc checkout --ours|--theirs <path>...");
+      }
+      await checkoutSide(repo, values.ours ? "ours" : "theirs", positionals, cwd);
+      return 0;
+    }
     const target = positionals[0];
     if (!target) throw new Error("usage: ovc checkout [-b] <target>");
 
@@ -404,7 +471,9 @@ const commands: Record<string, Command> = {
     return 0;
   },
 
-  async pull([remoteName = "origin", branchName], cwd) {
+  async pull(args, cwd) {
+    const { values, positionals } = parseArgs({ args, options: { rebase: { type: "boolean" } }, allowPositionals: true });
+    const [remoteName = "origin", branchName] = positionals;
     const repo = await openRepo(cwd);
     const remoteUrl = await repo.getRemote(remoteName);
     if (!remoteUrl) throw new Error(`fatal: no remote '${remoteName}' (run 'ovc remote add <name> <url>')`);
@@ -413,11 +482,67 @@ const commands: Record<string, Command> = {
     const res = await repo.pullTo(target, (hashes) => fetchBlobs(repo, remoteUrl, hashes));
     if (res.status === "up-to-date") console.log("Already up to date.");
     else if (res.status === "ahead") console.log("Your branch is ahead of the remote; nothing to pull.");
+    if (res.status === "diverged") {
+      const label = `${remoteName}/${branch}`;
+      const opts = { remote: remoteName, label };
+      const result = values.rebase
+        ? await rebase(repo, target, opts)
+        : await merge(repo, target, { ...opts, message: `Merge remote-tracking branch '${label}'` });
+      return finishOp(result, values.rebase ? "rebase" : "merge", repo, cwd);
+    }
     if (res.status !== "fast-forward") return 0;
     console.log(`Updating ${res.from?.slice(0, 7) ?? "(empty)"}..${res.to.slice(0, 7)}`);
     printChanges(res.changes);
     console.log(`${res.changes.length} file(s) changed`);
     return 0;
+  },
+
+  async merge(args, cwd) {
+    const { values, positionals } = parseArgs({
+      args,
+      options: { abort: { type: "boolean" }, "dry-run": { type: "boolean" } },
+      allowPositionals: true,
+    });
+    const repo = await openRepo(cwd);
+    if (values.abort && !positionals.length && !values["dry-run"]) {
+      await abort(repo, "merge");
+      console.log("Merge aborted; files the merge changed are back as they were.");
+      return 0;
+    }
+    if (values.abort || positionals.length !== 1) throw new Error("usage: ovc merge [--dry-run] <branch|commit> | ovc merge --abort");
+    if (values["dry-run"]) return reportDryRun(await dryRun(repo, "merge", positionals[0]!));
+    return finishOp(await merge(repo, positionals[0]!), "merge", repo, cwd);
+  },
+
+  async rebase(args, cwd) {
+    const { values, positionals } = parseArgs({
+      args,
+      options: {
+        continue: { type: "boolean" },
+        skip: { type: "boolean" },
+        abort: { type: "boolean" },
+        squash: { type: "boolean" },
+        message: { type: "string", short: "m" },
+        "dry-run": { type: "boolean" },
+      },
+      allowPositionals: true,
+    });
+    const usage = "usage: ovc rebase [--squash [-m <message>]] [--dry-run] <upstream> | --continue | --skip | --abort";
+    const actions = (["continue", "skip", "abort"] as const).filter((a) => values[a]);
+    const startFlags = values.squash || values.message !== undefined || values["dry-run"];
+    if (actions.length > 1 || (actions.length && (positionals.length || startFlags))) throw new Error(usage);
+    if (!actions.length && (positionals.length !== 1 || (values.message !== undefined && !values.squash))) throw new Error(usage);
+    const repo = await openRepo(cwd);
+    if (values.abort) {
+      await abort(repo, "rebase");
+      console.log("Rebase aborted; files the rebase changed are back as they were. Files it never touched were kept.");
+      return 0;
+    }
+    if (values.continue) return finishOp(await continueRebase(repo), "rebase", repo, cwd);
+    if (values.skip) return finishOp(await skipRebase(repo), "rebase", repo, cwd);
+    if (values["dry-run"]) return reportDryRun(await dryRun(repo, "rebase", positionals[0]!, { squash: values.squash }));
+    const result = await rebase(repo, positionals[0]!, { squash: values.squash, message: values.message });
+    return finishOp(result, "rebase", repo, cwd);
   },
 
   async push([remoteName = "origin", branchName], cwd) {
@@ -439,6 +564,41 @@ const commands: Record<string, Command> = {
     return 0;
   },
 };
+
+const describeConflict = (c: Conflict) =>
+  `${c.kind}:   ${c.path}${c.others ? ` (see ${c.others.join(", ")})` : ""}`;
+
+/** Prints what a merge or rebase would do. Conflicts exit with 1, like the real run. */
+function reportDryRun(res: DryRun): number {
+  if (res.status === "conflict") {
+    if (res.current) console.log(`Would stop at ${res.current.slice(0, 7)}; later commits were not checked.`);
+    for (const c of res.conflicts) console.log(color.red(`CONFLICT ${describeConflict(c)}`));
+    return 1;
+  }
+  console.log({ "up-to-date": "Already up to date.", "fast-forward": "Would fast-forward.", clean: "No conflicts." }[res.status]);
+  return 0;
+}
+
+/** Prints how a merge or rebase ended. A conflict exits with 1. */
+function reportOp(res: OpResult, kind: "merge" | "rebase"): number {
+  if (res.status === "up-to-date") console.log("Already up to date.");
+  else if (res.status === "fast-forward") console.log("Fast-forward");
+  else if (res.status === "done") {
+    for (const h of res.skipped ?? []) console.log(`dropped ${h.slice(0, 7)}: its changes are already upstream`);
+    console.log(kind === "merge" ? `Merge made: [${res.commit.slice(0, 7)}]` : `Successfully rebased; HEAD is now ${res.commit.slice(0, 7)}`);
+  } else if (res.status === "conflict") {
+    if (res.current) console.log(`Could not apply ${res.current.slice(0, 7)}`);
+    for (const c of res.conflicts) console.log(color.red(`CONFLICT ${describeConflict(c)}`));
+    if (res.conflicts.some((c) => NEEDS_ADD.includes(c.kind))) {
+      console.log('For binary, modify/delete and rename conflicts, run "ovc add <path>" once the files are how you want them.');
+    }
+    const next = kind === "merge" ? "ovc commit" : "ovc rebase --continue";
+    console.log(`Fix the files above, then run "${next}" (or "ovc ${kind} --abort").`);
+    console.log("A clean merge doesn't mean the code works: build and test before pushing.");
+    return 1;
+  }
+  return 0;
+}
 
 export async function main(argv: string[], cwd = process.cwd()): Promise<number> {
   const [cmd, ...rest] = argv;

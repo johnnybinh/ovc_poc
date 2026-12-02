@@ -8,7 +8,8 @@ import type { Entry } from "../core/merkle.ts";
 export type Commit = {
   type: "commit";
   treeHash: string;
-  parent: string | null;
+  parent: string | null; // the first parent
+  parents?: string[]; // only written for merge commits, so other commits keep their hash
   message: string;
   author: string;
   timestamp: number;

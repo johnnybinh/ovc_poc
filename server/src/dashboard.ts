@@ -532,7 +532,7 @@ export const HTML_DASHBOARD = `<!DOCTYPE html>
       avatar.innerText = (c.author ? c.author[0] : 'U').toUpperCase();
       headerMeta.innerHTML = \`
         <span>Commit <code class="font-mono-code text-sky-400">\${c.hash.slice(0, 10)}...</code></span>
-        \${c.parent ? \`<span class="ml-2">• Parent: <code class="font-mono-code text-slate-400">\${c.parent.slice(0, 7)}</code></span>\` : '• <span class="text-emerald-400">Initial Commit</span>'}
+        \${c.parent ? \`<span class="ml-2">• \${c.parents ? 'Merge of' : 'Parent'}: <code class="font-mono-code text-slate-400">\${(c.parents || [c.parent]).map(p => p.slice(0, 7)).join(' + ')}</code>\${c.parents ? ' (diff vs first parent)' : ''}</span>\` : '• <span class="text-emerald-400">Initial Commit</span>'}
         <span class="ml-2">• by \${c.author}</span>
       \`;
 

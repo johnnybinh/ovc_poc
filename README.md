@@ -145,6 +145,25 @@ Version control, inside a mount or in a plain folder after `ovc init`:
 - `ovc add`, `status`, `commit -m`, `log`, `diff`, `tree`, `branch`, `push`,
   `pull` and `remote add` work in both.
 - `ovc checkout` works only in plain folders for now.
+- `ovc pull` fast-forwards when it can. When you and the server both have new
+  commits it merges them (`--rebase` replays yours on top instead).
+- `ovc merge <branch|commit>` makes a two-parent commit. After a conflict, fix
+  the files and run `ovc commit` (no `-m` needed), or `ovc merge --abort`.
+- `ovc rebase <upstream>` replays your commits one by one. After a conflict,
+  fix the files and run `ovc rebase --continue`, `--skip` (drop that commit) or
+  `--abort`. In a rebase "ours" (the first side of a conflict) is the upstream and
+  "theirs" is your commit.
+- `ovc rebase --squash [-m <message>] <upstream>` combines your commits into one
+  (git calls this `merge --squash`).
+- `ovc checkout --ours|--theirs <path>...` takes one side of a conflicted file.
+- `--dry-run` on `merge` and `rebase` lists the conflicts without changing
+  anything. A step-by-step rebase stops at the first conflicting commit.
+- Renames with unchanged content are followed. When a file on one side is a
+  directory on the other, the file is kept as `name~ours` or `name~theirs`;
+  move or delete it before committing.
+- Binary, modify/delete and rename conflicts have no markers, so `commit` and
+  `--continue` wait until you run `ovc add <path>` to confirm what to keep
+  (also when the answer is to delete the file).
 
 If a mount is ever stuck (daemon killed without unmounting first), detach it
 at the kernel level: `fusermount3 -u <mountpoint>` (add `-z` for a lazy
@@ -166,6 +185,18 @@ unmount if that fails).
 - `ovc checkout` doesn't work inside a mount yet. Switching commits there needs
   the daemon to swap trees and invalidate the kernel's caches.
 - Clone and push always use the `main` branch.
+- Merge commits store a `parents` list that older clients and servers ignore,
+  so they'd fetch or push only the first side. Upgrade clients and the server together.
+- On macOS (seen with macFUSE 5.5 on macOS 26.5), creating a file or directory
+  inside a mount reports "Function not implemented", although the entry is
+  created. macFUSE sets the creation time (`setcrtime`), which
+  `@cocalc/fuse-native` can't handle. Editing, renaming and deleting work, and so
+  do pull, merge and rebase.
+- A file renamed and edited in the same change isn't recognized as a rename
+  (the other side's edit comes back as a modify/delete conflict). With several
+  merge bases (criss-cross merges) the newest is used, which can conflict more
+  than git.
+- Rebasing a range that contains a merge commit is refused.
 - Empty directories aren't tracked, like in git. A directory with no files
   disappears from the next commit.
 - A shell inside a mount has to `cd` out and back in after a daemon restart.
