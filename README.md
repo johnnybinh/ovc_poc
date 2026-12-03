@@ -52,7 +52,8 @@ then run `bun install` in `client/` and `server/`. `@cocalc/fuse-native` is an
 optional dependency, so its build failing on Windows is expected. Mount points
 are folders (`ovc clone <url> C:\work\repo`) or drive letters (`X:`); a folder
 must be empty or absent, since WinFsp creates it. The daemon listens on the
-named pipe `\\.\pipe\ovc-daemon`, and `ovc daemon install` starts it at logon
+named pipe `\\.\pipe\ovc-daemon` (a source checkout, or any other `OVC_HOME`,
+gets its own `ovc-daemon-<hash>` pipe), and `ovc daemon install` starts it at logon
 through the per-user `Run` registry key (no admin needed). Set
 `OVC_WINFSP_DLL` if WinFsp isn't in its default folder, and
 `OVC_WINFSP_TRACE=1` to log every file system callback. Code is in
@@ -80,10 +81,31 @@ operation until its download ends; and file names are case-sensitive.
    `node-gyp`. Bun blocks its postinstall script the first time; approve it
    with `bun pm trust @cocalc/fuse-native`.
 
-4. (Optional) Put `ovc` on your `PATH`:
+4. (Optional) Put the source build on your `PATH` as `ovc-dev`:
    ```
    cd client && bun link
    ```
+   The examples below say `ovc`; from a checkout, type `ovc-dev` (or
+   `bun run ovc` in `client/`). `ovc` is the name of an installed release.
+
+## Installing a release
+
+Each release has prebuilt archives and install scripts (rerun to upgrade):
+```
+curl -fsSL https://github.com/shooting-star-studio/ovc_cli/releases/latest/download/install.sh | sh    # Linux, macOS
+irm https://github.com/shooting-star-studio/ovc_cli/releases/latest/download/install.ps1 | iex         # Windows
+```
+They install the file system dependency if it's missing and put `ovc` on your
+`PATH`. A release and a source checkout don't share anything: `ovc` keeps its
+state in `~/.ovc` and `ovc-dev` in `~/.ovc-dev`, each with its own daemon, so
+both can run side by side (on different mountpoints). Set `OVC_HOME` to use
+another folder.
+
+Mounts made from source before `ovc-dev` existed are in `~/.ovc`. To keep them
+as `ovc-dev` mounts, move them once (`ovc-dev` prints this hint until you do):
+```
+OVC_HOME=~/.ovc ovc-dev daemon stop && mv ~/.ovc ~/.ovc-dev
+```
 
 ## Running it
 
@@ -136,8 +158,9 @@ Mounts:
   mounts need a GUI session, so a pre-login start isn't possible. The daemon
   unmounts cleanly on `SIGTERM`, so a reboot or `systemctl --user stop` doesn't
   leave stuck mountpoints. `ovc daemon uninstall` undoes it.
-  Logs: `journalctl --user -u ovc-daemon -f` on Linux, `~/.ovc/daemon.log` on
-  macOS. The service file hardcodes the paths of `node` and this checkout, so
+  Logs: `journalctl --user -u ovc-daemon -f` on Linux, `daemon.log` in the
+  state folder (see below) on macOS. The service has one name, so use
+  `daemon install` from either a release or a checkout, not both. The service file hardcodes the paths of `node` and this checkout, so
   rerun `install` after moving either.
 
 Version control, inside a mount or in a plain folder after `ovc init`:
@@ -151,13 +174,16 @@ unmount if that fails).
 
 ## Where data lives
 
+The state folder is `~/.ovc` for an installed release and `~/.ovc-dev` when
+running from source; `OVC_HOME` overrides it.
+
 - A plain folder keeps its repository in `<folder>/.ovc`.
-- A mount keeps its repository outside the mount, in `~/.ovc/repos/<hash>/`,
+- A mount keeps its repository outside the mount, in `<state>/repos/<hash>/`,
   so the mount shows only your files.
 - Mount state is saved after every change: the file tree in
-  `~/.ovc/cache/overlay/<hash>/tree.json`, opened files next to it, and active
-  mounts in `~/.ovc/mounts.json`.
-- Downloaded file contents are in `~/.ovc/cache/blobs/`, shared by all mounts
+  `<state>/cache/overlay/<hash>/tree.json`, opened files next to it, and active
+  mounts in `<state>/mounts.json`.
+- Downloaded file contents are in `<state>/cache/blobs/`, shared by all mounts
   of the same server.
 
 ## Known limitations (POC scope)
