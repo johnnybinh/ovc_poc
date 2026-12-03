@@ -1,19 +1,25 @@
-# Release: publish a release on GitHub (Releases > Draft a new release > pick or create a tag like v0.1.0
-# > Publish; tick "Set as a pre-release" for betas). This workflow then:
-#   hides the release (back to draft) -> test -> build (5 targets, in parallel) -> attach files -> publishes it again
-# Hiding it means install.sh/install.ps1 keep getting the previous release until the files are attached;
-# if a build fails, the release stays a draft: fix it and re-run the failed jobs, or delete it and publish again.
+# Release: Actions tab > release > Run workflow > enter a version like 0.1.0 > Run.
+#   check version -> test -> build (5 targets, in parallel) -> create tag v<version> + release with the files
+# The tag and release are created only after every build succeeds, so a failed run leaves nothing public.
+# The tag points at the commit that was built: the head of the branch picked in "Use workflow from" (main).
 # Unsigned binaries; signing steps are marked TODO.
 name: release
 
 on:
-  release:
-    types: [published]
-  workflow_dispatch: # manual dry run: builds and uploads artifacts, never touches a release
+  workflow_dispatch:
     inputs:
       version:
-        description: version to stamp into the build
-        default: 0.0.0-dev
+        description: Version, e.g. 0.1.0 or 0.2.0-beta.1 (tagged as v<version>)
+        required: true
+        type: string
+      prerelease:
+        description: Pre-release (not marked latest; plain installs skip it)
+        type: boolean
+        default: false
+      dry_run:
+        description: Dry run (build only, create no tag or release)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,21 +27,24 @@ permissions:
 env:
   BUN_VERSION: "1.4.5"
   NODE_VERSION: "22.23.4" # the Node shipped in libexec/ to run the daemon
-  VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.version }}
+  VERSION: ${{ inputs.version }}
 
 jobs:
-  hide:
-    if: github.event_name == 'release'
+  check:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
-      - name: Turn the release back into a draft until its files are attached
+      - name: Version is well formed and not released yet
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=true
+        run: |
+          v="${VERSION#v}"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::'$VERSION' isn't a version like 0.1.0 or 0.2.0-beta.1"; exit 1; }
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$v" >/dev/null 2>&1; then
+            echo "::error::v$v already exists"; exit 1
+          fi
 
   test:
+    needs: check
     strategy:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
@@ -118,9 +127,9 @@ jobs:
             client/dist/ovc-${{ matrix.target }}.*
           if-no-files-found: error
 
-  attach:
-    if: github.event_name == 'release'
-    needs: [hide, build]
+  release:
+    if: ${{ !inputs.dry_run }}
+    needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -130,12 +139,13 @@ jobs:
         with: { path: dist, merge-multiple: true }
       - name: Checksums
         run: cd dist && cat *.sha256 > SHA256SUMS && ls -la
-      - name: Attach the files and publish the release again
+      - name: Create the tag and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber \
+          v="${VERSION#v}"
+          flags="--latest"; [ "$PRERELEASE" = true ] && flags="--prerelease --latest=false"
+          # --target creates the tag on the commit this run built
+          gh release create "v$v" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ovc $v" --generate-notes $flags \
             dist/*.tar.gz dist/*.zip dist/SHA256SUMS client/installation/install.sh client/installation/install.ps1
-          latest="--latest"; [ "$PRERELEASE" = true ] && latest="--latest=false"
-          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false $latest
