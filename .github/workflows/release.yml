@@ -1,25 +1,20 @@
-# Release: Actions tab > release > Run workflow > enter a version like 0.1.0 > Run.
-#   check version -> build (5 targets, in parallel) -> create tag v<version> + release with the files
-# The tag and release are created only after every build succeeds, so a failed run leaves nothing public.
-# The tag points at the commit that was built: the head of the branch picked in "Use workflow from" (main).
+# Release: Releases > Draft a new release > create a tag like v0.1.0 > untick "Set as the latest release"
+# (tick "Set as a pre-release" for betas) > Publish release.
+#   check tag -> build (5 targets, in parallel) -> attach the files -> mark the release latest
+# Unticking "latest" keeps install.sh/install.ps1 on the previous release while this one has no files yet.
+# If a build fails, the release stays without files and not latest: fix and re-run the failed jobs, or delete
+# the release and its tag. Actions > release > Run workflow builds without touching any release (dry run).
 # Unsigned binaries; signing steps are marked TODO.
 name: release
 
 on:
-  workflow_dispatch:
+  release:
+    types: [published]
+  workflow_dispatch: # dry run: builds and uploads the archives as run artifacts only
     inputs:
       version:
-        description: Version, e.g. 0.1.0 or 0.2.0-beta.1 (tagged as v<version>)
-        required: true
-        type: string
-      prerelease:
-        description: Pre-release (not marked latest; plain installs skip it)
-        type: boolean
-        default: false
-      dry_run:
-        description: Dry run (build only, create no tag or release)
-        type: boolean
-        default: false
+        description: Version to stamp into the build
+        default: 0.0.0-dev
 
 permissions:
   contents: read
@@ -27,21 +22,15 @@ permissions:
 env:
   BUN_VERSION: "1.4.5"
   NODE_VERSION: "22.23.4" # the Node shipped in libexec/ to run the daemon
-  VERSION: ${{ inputs.version }}
+  VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.version }}
 
 jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - name: Version is well formed and not released yet
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Tag is a version
         run: |
-          v="${VERSION#v}"
-          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::'$VERSION' isn't a version like 0.1.0 or 0.2.0-beta.1"; exit 1; }
-          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$v" >/dev/null 2>&1; then
-            echo "::error::v$v already exists"; exit 1
-          fi
+          [[ "${VERSION#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::'$VERSION' isn't a version like v0.1.0 or v0.2.0-beta.1"; exit 1; }
 
   build:
     needs: check
@@ -97,8 +86,8 @@ jobs:
             client/dist/ovc-${{ matrix.target }}.*
           if-no-files-found: error
 
-  release:
-    if: ${{ !inputs.dry_run }}
+  attach:
+    if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -109,13 +98,12 @@ jobs:
         with: { path: dist, merge-multiple: true }
       - name: Checksums
         run: cd dist && cat *.sha256 > SHA256SUMS && ls -la
-      - name: Create the tag and publish the release
+      - name: Attach the files and mark the release latest
         env:
           GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ inputs.prerelease }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
-          v="${VERSION#v}"
-          flags="--latest"; [ "$PRERELEASE" = true ] && flags="--prerelease --latest=false"
-          # --target creates the tag on the commit this run built
-          gh release create "v$v" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ovc $v" --generate-notes $flags \
+          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber \
             dist/*.tar.gz dist/*.zip dist/SHA256SUMS client/installation/install.sh client/installation/install.ps1
+          # pre-releases can't be latest; plain installs keep skipping them
+          [ "$PRERELEASE" = true ] || gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --latest
