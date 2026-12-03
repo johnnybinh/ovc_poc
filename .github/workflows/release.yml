@@ -141,20 +141,3 @@ jobs:
         run: |
           latest="--latest"; [[ "$VERSION" == *-* ]] && latest="--latest=false"
           gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false $latest
-
-      - name: Update the Homebrew tap
-        if: ${{ !contains(env.VERSION, '-') }}
-        env:
-          # fine-grained PAT with contents:write on the tap repo, saved as a repository secret
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP: shooting-star-studio/homebrew-tap
-        run: |
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS
-          sha() { grep " ovc-darwin-$1.tar.gz$" SHA256SUMS | cut -d' ' -f1; }
-          gh repo clone "$TAP" tap -- --depth 1
-          v="${VERSION#v}"
-          sed -i -E "s/^  version \".*\"/  version \"$v\"/; s/(arm: +)\"[0-9a-f]+\"/\1\"$(sha arm64)\"/; s/(intel: +)\"[0-9a-f]+\"/\1\"$(sha x64)\"/" tap/Casks/ovc.rb
-          cd tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "ovc $v" && git push
