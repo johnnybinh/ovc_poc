@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme {
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html {
+  color-scheme: dark;
+}
+body {
+  @apply bg-slate-950 text-slate-100 antialiased;
+}

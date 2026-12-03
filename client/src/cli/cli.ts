@@ -9,15 +9,21 @@ import { ignoredPath } from "../core/ignore.ts";
 import { FROM_SOURCE, OVC_DIR, RELEASE_DIR, repoDir, send, SOCK_PATH, type Response } from "../core/ipc.ts";
 import { fileMode, flattenTree, type Entry, type TreeLoader, type WorkFile } from "../core/merkle.ts";
 import type { TreeEntry } from "../core/remote-client.ts";
+import { removeToken, saveToken, serverKey, tokensPath } from "../core/auth-token.ts";
 import { childPath } from "../core/util.ts";
-import { readCommit, writeAtomic } from "../storage/objects.ts";
+import { formatPerson, readCommit, writeAtomic } from "../storage/objects.ts";
 import { Repository } from "../storage/repository.ts";
 import { fetchBlobs, fetchHistory, push } from "../storage/sync.ts";
 
 const USAGE = `usage: ovc <command>
 
+accounts (create the token on the server's web page, Settings -> Access tokens):
+  login <server-url>       save an access token for a server (pasted, or from OVC_TOKEN)
+  logout <server-url>      forget the saved token
+
 mounts (a lazily downloaded working copy of a server repository):
-  clone <url> <mountpoint> mount the server's main branch; files download when first opened
+  clone <url> [<mountpoint>] mount the server's main branch (default ./<repo>); files
+                           download when first opened
   rm <mountpoint>          unmount; local edits and history stay for the next clone
   daemon [status|stop|restart|install|uninstall]
                            control the background daemon that serves the mounts;
@@ -33,6 +39,7 @@ version control (inside a mount, or in a plain folder after ovc init):
   tree [<rev>]             visualize the Merkle tree of working directory or a commit
   branch [<name>]          list branches or create a new branch
   checkout [-b] <target>   switch to a branch or restore a commit (plain folders only)
+  config <key> [<value>]   read or set user.name / user.email (author of new commits)
   remote add <name> <url>  add a remote repository server
   push [<remote>] [<branch>] push commits and Merkle objects to remote
   pull [<remote>] [<branch>] fetch new commits and update only the files that changed
@@ -165,8 +172,40 @@ async function openRepo(cwd: string): Promise<Repository> {
 type Command = (args: string[], cwd: string) => Promise<number>;
 
 const commands: Record<string, Command> = {
+  async login([url]) {
+    if (!url) throw new Error("usage: ovc login <server-url>   e.g. ovc login https://ovc-api.example.com");
+    const origin = serverKey(url);
+    let token = process.env.OVC_TOKEN?.trim();
+    if (!token) {
+      if (process.stdin.isTTY) process.stdout.write(`Access token for ${origin}: `);
+      for await (const line of console) {
+        token = line.trim();
+        break;
+      }
+    }
+    if (!token) throw new Error("no token given");
+    const res = await fetch(`${origin}/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    if (res.status === 401) throw new Error("the server rejected this token (wrong, expired or revoked)");
+    if (!res.ok) throw new Error(`${origin}/auth/me failed: HTTP ${res.status}; is this an ovc server?`);
+    const me = (await res.json()) as { user: { username: string }; token?: { name: string; expiresAt: string | null } };
+    saveToken(origin, token, me.user.username);
+    const exp = me.token?.expiresAt ? `, expires ${new Date(me.token.expiresAt).toISOString().slice(0, 10)}` : "";
+    console.log(`Logged in to ${origin} as ${me.user.username} (token "${me.token?.name ?? "?"}"${exp})`);
+    console.log(`Token saved in ${tokensPath()}`);
+    return 0;
+  },
+
+  async logout([url]) {
+    if (!url) throw new Error("usage: ovc logout <server-url>");
+    console.log(removeToken(url) ? `Removed the token for ${serverKey(url)}` : `No token saved for ${serverKey(url)}`);
+    return 0;
+  },
+
   async clone([url, target], cwd) {
-    if (!url || !target) throw new Error("usage: ovc clone <url> <mountpoint>");
+    if (!url) throw new Error("usage: ovc clone <url> [<mountpoint>]");
+    // like git: default to a folder named after the repository (the URL's last segment)
+    target ??= decodeURIComponent(new URL(url).pathname.split("/").filter(Boolean).pop() ?? "");
+    if (!target || target === "." || target === "..") throw new Error("usage: ovc clone <url> <mountpoint>");
     const mountpoint = canonical(resolve(cwd, target));
     const ovc = repoDir(mountpoint);
     let repo: Repository;
@@ -295,7 +334,10 @@ const commands: Record<string, Command> = {
     let any = false;
     for await (const [hash, c] of repo.log()) {
       any = true;
-      console.log(`commit ${hash}\nAuthor: ${c.author}\nDate:   ${new Date(c.timestamp).toISOString()}\n\n    ${c.message}\n`);
+      const merge = c.parents.length > 1 ? `Merge:  ${c.parents.map((p) => p.slice(0, 7)).join(" ")}\n` : "";
+      console.log(
+        `commit ${hash}\n${merge}Author: ${formatPerson(c.author)}\nDate:   ${new Date(c.authorDate).toISOString()}\n\n    ${c.message}\n`,
+      );
     }
     if (!any) console.log("no commits yet");
     return 0;
@@ -395,6 +437,17 @@ const commands: Record<string, Command> = {
         ? `Switched to branch '${res.branch}'`
         : `Note: switching to '${res.commit.slice(0, 7)}'.\nYou are in 'detached HEAD' state.`,
     );
+    return 0;
+  },
+
+  async config([key, value], cwd) {
+    if (key !== "user.name" && key !== "user.email") throw new Error("usage: ovc config user.name|user.email [<value>]");
+    const repo = await openRepo(cwd);
+    if (value === undefined) {
+      const v = await repo.getConfig(key);
+      if (v === null) return 1;
+      console.log(v);
+    } else await repo.setConfig(key, value);
     return 0;
   },
 

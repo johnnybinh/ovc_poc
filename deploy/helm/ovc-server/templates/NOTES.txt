@@ -1,0 +1,24 @@
+ovc ({{ .Values.env }}) is deployed to namespace {{ .Release.Namespace }}:
+  ovc-api  {{ include "ovc.image" .Values.api.image }}  x{{ .Values.api.replicas }}
+{{- if .Values.web.enabled }}
+  web      {{ include "ovc.image" .Values.web.image }}  x{{ .Values.web.replicas }}
+{{- end }}
+  mongodb  {{ .Values.mongodb.image }}, data in {{ include "ovc.mongoHostPath" . }} on {{ .Values.dataNode }}
+  objects  MinIO {{ .Values.silo.externalName }}, Secret {{ .Values.silo.existingSecret }} (bucket {{ .Values.silo.bucket }}, prefix {{ .Values.env }}/)
+{{- if .Values.backup.enabled }}
+  backup   daily ({{ .Values.backup.schedule }}) into {{ include "ovc.backupHostPath" . }}
+{{- end }}
+
+{{- if .Values.ingress.enabled }}
+
+  Web:  https://{{ .Values.ingress.webHost }}
+  API:  https://{{ .Values.ingress.apiHost }}   (ovc login / clone)
+{{- else }}
+
+No ingress. From the VPS:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/ovc-api 3000:3000
+  kubectl -n {{ .Release.Namespace }} port-forward svc/web 3001:3000
+{{- end }}
+
+Sign-up is {{ .Values.api.signup }}.{{ if ne .Values.api.signup "open" }} Create accounts (password is read from stdin):{{ else }} An admin can still create accounts:{{ end }}
+  kubectl -n {{ .Release.Namespace }} exec -it deploy/ovc-api -- bun server/src/admin.ts create-user <username> <email>

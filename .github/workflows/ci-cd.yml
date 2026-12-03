@@ -1,0 +1,175 @@
+# CI/CD for ovc-api (server/) + web (web/) on the VPS cluster.
+#   pull request      -> test
+#   push to main      -> test -> deploy dev -> deploy prod (waits for approval in the "prod" environment)
+#   Run workflow      -> test -> deploy the chosen environment (prod still needs approval)
+# Deploying runs .claude/skills/vps/scripts/deploy.sh over SSH, the same script used by hand:
+# images are built on the VPS, pushed to its registry, then helm upgrade --atomic (rolls back on failure).
+# Setup (secrets, environments, deploy key): docs/ci-cd.md
+name: ci-cd
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: "1.4.5"
+  NODE_VERSION: "22"
+
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - name: libfuse (builds fuse-native for the mount tests)
+        run: sudo apt-get update -q && sudo apt-get install -yq libfuse-dev fuse pkg-config
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: "${{ env.BUN_VERSION }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - run: bun install --frozen-lockfile
+      - run: bun check
+      - run: bun test
+      # The daemon runs under Node, which is stricter than Bun about import cycles: load its modules there.
+      - name: Daemon modules load under Node
+        run: node --input-type=module -e "await import('./src/core/ipc.ts'); await import('./src/core/remote-client.ts'); await import('./src/storage/sync.ts')"
+
+  server:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: server
+    env:
+      OVC_TEST_MONGO_URL: mongodb://127.0.0.1:27017/?directConnection=true
+      OVC_TEST_S3_ENDPOINT: http://127.0.0.1:9100
+      OVC_TEST_S3_BUCKET: ovc-objects-test
+      OVC_TEST_S3_KEY: ovctest
+      OVC_TEST_S3_SECRET: ovctest-secret # throwaway MinIO inside this job only
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start MongoDB and MinIO
+        working-directory: .
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:8
+          docker run -d --name minio -p 9100:9000 \
+            -e MINIO_ROOT_USER="$OVC_TEST_S3_KEY" -e MINIO_ROOT_PASSWORD="$OVC_TEST_S3_SECRET" \
+            quay.io/minio/minio:latest server /data
+          for _ in $(seq 60); do
+            docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 \
+              && curl -sf http://127.0.0.1:9100/minio/health/live >/dev/null && break
+            sleep 1
+          done
+          docker run --rm --network host --entrypoint sh quay.io/minio/mc:latest -c \
+            "mc alias set t $OVC_TEST_S3_ENDPOINT $OVC_TEST_S3_KEY $OVC_TEST_S3_SECRET >/dev/null && mc mb -p t/$OVC_TEST_S3_BUCKET"
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: "${{ env.BUN_VERSION }}" }
+      # server/ imports client/src, so the client's dependencies must be there too
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: client
+      - run: bun test
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
+
+  chart:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: helm lint + template (dev and prod values)
+        run: |
+          for env in dev prod; do
+            helm lint deploy/helm/ovc-server -f deploy/helm/ovc-server/values-$env.yaml
+            helm template ovc-server-$env deploy/helm/ovc-server -n ovc-server-$env \
+              -f deploy/helm/ovc-server/values-$env.yaml >/dev/null
+          done
+
+  deploy-dev:
+    needs: [client, server, web, chart]
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')
+    runs-on: ubuntu-24.04
+    environment:
+      name: dev
+      url: https://ovc-dev.shootingstarslab.tech
+    concurrency: { group: deploy-dev, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      - name: SSH key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: deploy.sh dev
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+        run: TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" .claude/skills/vps/scripts/deploy.sh dev
+      - name: Public check
+        run: |
+          curl -sf https://ovc-api-dev.shootingstarslab.tech/healthz
+          curl -sf -o /dev/null -w "web: %{http_code}\n" https://ovc-dev.shootingstarslab.tech/login
+
+  deploy-prod:
+    needs: [client, server, web, chart, deploy-dev]
+    # after dev on main, or when Run workflow picks prod (deploy-dev is skipped then)
+    if: >-
+      always() && !cancelled() &&
+      needs.client.result == 'success' && needs.server.result == 'success' &&
+      needs.web.result == 'success' && needs.chart.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.deploy-dev.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    environment:
+      name: prod # required reviewers on this environment = the manual approval
+      url: https://ovc.shootingstarslab.tech
+    concurrency: { group: deploy-prod, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      - name: SSH key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: deploy.sh prod
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          CONFIRM_PROD: "yes" # the approval in the prod environment is the confirmation
+        run: TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" .claude/skills/vps/scripts/deploy.sh prod

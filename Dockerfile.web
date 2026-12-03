@@ -1,0 +1,33 @@
+# ovc web (Next.js) image. Build from the repo root:
+#   docker build -f Dockerfile.web -t ovc-web .
+# Runs the `output: "standalone"` server (node server.js) as a non-root user on port 3000.
+# Runtime env: OVC_API_INTERNAL_URL, OVC_PUBLIC_API_URL (see web/README.md).
+ARG NODE_VERSION=24.23.0-alpine3.24
+
+# ---- dependencies (cached until package.json / lockfile change)
+FROM node:${NODE_VERSION} AS deps
+WORKDIR /app
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+# ---- build
+FROM node:${NODE_VERSION} AS build
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY --from=deps /app/node_modules ./node_modules
+COPY web/ ./
+RUN npm run build
+
+# ---- runtime: only the standalone server and its static assets (web/ has no public/ folder)
+FROM node:${NODE_VERSION} AS runtime
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+COPY --from=build --chown=node:node /app/.next/standalone ./
+COPY --from=build --chown=node:node /app/.next/static ./.next/static
+# The image's `node` user (uid 1000).
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]

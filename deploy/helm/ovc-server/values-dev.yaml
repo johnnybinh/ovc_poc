@@ -1,0 +1,19 @@
+# helm upgrade --install ovc-server-dev deploy/helm/ovc-server -n ovc-server-dev -f values-dev.yaml
+env: dev
+
+api:
+  signup: open
+
+web:
+  publicApiUrl: https://ovc-api-dev.shootingstarslab.tech
+
+mongodb:
+  persistence:
+    size: 10Gi
+
+ingress:
+  # *.shootingstarslab.tech already resolves through Cloudflare (proxied, HTTPS at
+  # Cloudflare, plain HTTP to ingress-nginx), like the other projects' hosts.
+  enabled: true
+  webHost: ovc-dev.shootingstarslab.tech
+  apiHost: ovc-api-dev.shootingstarslab.tech

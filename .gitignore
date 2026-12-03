@@ -3,3 +3,7 @@ node_modules/
 client/test/
 client/dist/
 windows-test/
+
+# local secrets
+.env
+.env.*

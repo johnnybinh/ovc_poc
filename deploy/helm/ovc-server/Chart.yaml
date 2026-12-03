@@ -1,0 +1,8 @@
+apiVersion: v2
+name: ovc-server
+description: >-
+  ovc per-environment stack: ovc-api (Bun, stateless) + web (Next.js) + MongoDB,
+  with objects in the shared MinIO (ns registry, bucket ovc-objects/<env>/).
+type: application
+version: 0.2.0
+appVersion: "latest"

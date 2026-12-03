@@ -1,0 +1,21 @@
+# helm upgrade --install ovc-server-prod deploy/helm/ovc-server -n ovc-server-prod -f values-prod.yaml
+env: prod
+
+api:
+  signup: closed
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { memory: 1Gi }
+
+web:
+  publicApiUrl: https://ovc-api.shootingstarslab.tech
+
+mongodb:
+  persistence:
+    size: 20Gi
+
+ingress:
+  # *.shootingstarslab.tech already resolves through Cloudflare (proxied), as for dev.
+  enabled: true
+  webHost: ovc.shootingstarslab.tech
+  apiHost: ovc-api.shootingstarslab.tech

@@ -1,0 +1,79 @@
+{{- if .Values.backup.enabled }}
+{{- $c := dict "ctx" $ "component" "backup" }}
+# Daily backup into hostPath {{ include "ovc.backupHostPath" . }} on {{ .Values.dataNode }}:
+#   mongo/<UTC date-time>/   mongodump --gzip of the ovc database, newest {{ .Values.backup.keep }} kept
+#   objects/                 incremental mirror of {{ .Values.silo.bucket }}/<S3_PREFIX>, laid out as
+#                            <repoId>/<hh>/<rest> (repoId = the repo's Mongo ObjectId)
+# Restore: mongorestore --gzip the chosen dump, then `mc mirror objects/ silo/<bucket>/<S3_PREFIX>`.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels:
+            {{- include "ovc.selector" $c | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/hostname: {{ .Values.dataNode | quote }}
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          initContainers:
+            - name: mongodump
+              image: {{ .Values.mongodb.image }}
+              imagePullPolicy: {{ .Values.mongodb.pullPolicy }}
+              env:
+                - name: MONGO_URL
+                  valueFrom: { secretKeyRef: { name: ovc-mongo, key: MONGO_URL } }
+                - name: KEEP
+                  value: {{ .Values.backup.keep | quote }}
+              command:
+                - bash
+                - -ec
+                - |
+                  out="/backup/mongo/$(date -u +%Y%m%d-%H%M%S)"
+                  mkdir -p "$out"
+                  mongodump --uri="$MONGO_URL" --gzip --out="$out" --quiet
+                  echo "mongodump -> $out ($(du -sh "$out" | cut -f1))"
+                  ls -1d /backup/mongo/*/ | sort | head -n -"$KEEP" | xargs -r rm -rf --
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+          containers:
+            - name: objects
+              image: {{ .Values.backup.mcImage }}
+              imagePullPolicy: {{ .Values.backup.pullPolicy }}
+              envFrom:
+                - secretRef:
+                    name: {{ .Values.silo.existingSecret }}
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  export MC_CONFIG_DIR=/tmp/mc
+                  mc alias set silo "$S3_ENDPOINT" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" >/dev/null
+                  mkdir -p /backup/objects
+                  # No --remove: objects are content-addressed and immutable.
+                  mc mirror --overwrite --quiet "silo/$S3_BUCKET/$S3_PREFIX" /backup/objects
+                  echo "objects mirrored to /backup/objects"
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+          volumes:
+            - name: backup
+              hostPath:
+                path: {{ include "ovc.backupHostPath" . }}
+                type: DirectoryOrCreate
+{{- end }}
