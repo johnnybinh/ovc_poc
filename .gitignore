@@ -1,3 +1,4 @@
 node_modules/
 *.log
 client/test/
+client/dist/

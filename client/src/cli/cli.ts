@@ -35,7 +35,9 @@ version control (inside a mount, or in a plain folder after ovc init):
   checkout [-b] <target>   switch to a branch or restore a commit (plain folders only)
   remote add <name> <url>  add a remote repository server
   push [<remote>] [<branch>] push commits and Merkle objects to remote
-  pull [<remote>] [<branch>] fetch new commits and update only the files that changed`;
+  pull [<remote>] [<branch>] fetch new commits and update only the files that changed
+
+  --version                print the ovc version`;
 
 const color = {
   bold: (s: string) => `\x1b[1m${s}\x1b[0m`,
@@ -440,8 +442,16 @@ const commands: Record<string, Command> = {
   },
 };
 
+// replaced at release build time: bun build --define OVC_VERSION='"1.2.0"'
+declare const OVC_VERSION: string | undefined;
+const VERSION = typeof OVC_VERSION === "string" ? OVC_VERSION : "dev";
+
 export async function main(argv: string[], cwd = process.cwd()): Promise<number> {
   const [cmd, ...rest] = argv;
+  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+    console.log(`ovc ${VERSION}`);
+    return 0;
+  }
   const run = cmd && Object.hasOwn(commands, cmd) ? commands[cmd] : undefined;
   if (!run) {
     console.log(USAGE);
