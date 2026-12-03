@@ -1,0 +1,160 @@
+# Release: push a tag like v0.1.0 (or v0.2.0-beta.1 for a prerelease).
+#   test -> build (5 targets, in parallel) -> draft release -> manual approval -> publish
+# Nothing reaches users until a maintainer approves the "release" environment.
+# Draft: unsigned binaries; signing steps are marked TODO.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # manual dry run: builds and uploads artifacts, never releases
+    inputs:
+      version:
+        description: version to stamp into the build
+        default: 0.0.0-dev
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: "1.4.5"
+  NODE_VERSION: "22.23.4" # the Node shipped in libexec/ to run the daemon
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: "${{ env.BUN_VERSION }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: FUSE headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfuse-dev pkg-config
+      - name: macFUSE headers (macOS)
+        if: runner.os == 'macOS'
+        run: brew install --cask macfuse
+      - run: bun install --frozen-lockfile
+      - run: bun check
+      - name: bun test
+        # mount.test.ts needs fuse-native, which doesn't build on Windows
+        run: ${{ runner.os == 'Windows' && 'bun test --path-ignore-patterns "tests/mount.test.ts"' || 'bun test' }}
+      - name: server tests
+        working-directory: server
+        run: bun install --frozen-lockfile && bun test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-24.04, container: "almalinux:8" }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, container: "almalinux:8" }
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-x64, runner: macos-15-intel }
+          - { target: windows-x64, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    # AlmaLinux 8 has glibc 2.28, so the Linux binaries run on distros back to ~2018
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - name: Build tools (Linux container)
+        if: matrix.container
+        working-directory: /
+        # python3.11: AlmaLinux 8's default python3 is 3.6, too old for node-gyp
+        run: |
+          dnf install -y git tar gzip unzip xz gcc gcc-c++ make python3.11 pkgconf-pkg-config fuse-devel fuse fuse-libs
+          echo "PYTHON=/usr/bin/python3.11" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: "${{ env.BUN_VERSION }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: macFUSE headers (macOS)
+        if: runner.os == 'macOS'
+        run: brew install --cask macfuse
+
+      - name: Install (builds fuse-native against libfuse 2 / macFUSE)
+        run: |
+          bun install --frozen-lockfile
+          # fuse-native is an optional dependency, so bun drops it quietly when its build fails: check it's there
+          ${{ runner.os != 'Windows' && 'test -f node_modules/@cocalc/fuse-native/build/Release/fuse.node' || 'echo no fuse-native on Windows' }}
+
+      # Builds dist/ovc-<target>/ and its archive. On macOS it also ad-hoc signs (see the script).
+      # TODO(signing, macOS): Developer ID + notarytool. TODO(signing, Windows): Azure Artifact Signing.
+      - name: Package
+        run: bun scripts/package.ts "${VERSION#v}"
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ovc-${{ matrix.target }}
+          path: |
+            client/dist/ovc-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Checksums
+        run: cd dist && cat *.sha256 > SHA256SUMS && ls -la
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""; [[ "$VERSION" == *-* ]] && prerelease="--prerelease"
+          gh release create "$VERSION" --draft $prerelease --generate-notes --title "ovc ${VERSION#v}" \
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            $(ls client/installation/install.sh client/installation/install.ps1 2>/dev/null)
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: draft
+    runs-on: ubuntu-24.04
+    # Settings > Environments > release > Required reviewers: the job waits here for approval
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="--latest"; [[ "$VERSION" == *-* ]] && latest="--latest=false"
+          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false $latest
+
+      - name: Update the Homebrew tap
+        if: ${{ !contains(env.VERSION, '-') }}
+        env:
+          # fine-grained PAT with contents:write on the tap repo, saved as a repository secret
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP: shooting-star-studio/homebrew-tap
+        run: |
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS
+          sha() { grep " ovc-darwin-$1.tar.gz$" SHA256SUMS | cut -d' ' -f1; }
+          gh repo clone "$TAP" tap -- --depth 1
+          v="${VERSION#v}"
+          sed -i -E "s/^  version \".*\"/  version \"$v\"/; s/(arm: +)\"[0-9a-f]+\"/\1\"$(sha arm64)\"/; s/(intel: +)\"[0-9a-f]+\"/\1\"$(sha x64)\"/" tap/Casks/ovc.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "ovc $v" && git push
