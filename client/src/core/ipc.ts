@@ -6,9 +6,19 @@ import type { MountFile } from "./checkout.ts";
 import type { TreeEntry } from "./remote-client.ts";
 import type { Update } from "./update.ts";
 
-export const OVC_DIR = join(homedir(), ".ovc");
-// Windows has no unix sockets for Node/Bun to share, so the daemon listens on a named pipe there
-export const SOCK_PATH = process.platform === "win32" ? PIPE_PATH : join(OVC_DIR, "daemon.sock");
+// Running from source (ovc-dev: bun src/cli/cli.ts, node src/daemon.ts) keeps its own state in ~/.ovc-dev, so it
+// never shares a daemon or mounts with an installed release, which uses ~/.ovc. OVC_HOME overrides both.
+// A release is bundled into .js (daemon) or a compiled binary (CLI), so its module URL doesn't end in .ts.
+export const FROM_SOURCE = import.meta.url.endsWith(".ts");
+export const RELEASE_DIR = join(homedir(), ".ovc");
+export const OVC_DIR = process.env.OVC_HOME || (FROM_SOURCE ? join(homedir(), ".ovc-dev") : RELEASE_DIR);
+// Windows has no unix sockets for Node/Bun to share, so the daemon listens on a named pipe there. Pipe names are
+// machine-wide: any folder but the release default gets its own pipe, so two daemons never answer for each other.
+const pipePath = () =>
+  OVC_DIR.toLowerCase() === RELEASE_DIR.toLowerCase()
+    ? PIPE_PATH
+    : `${PIPE_PATH}-${createHash("sha256").update(OVC_DIR.toLowerCase()).digest("hex").slice(0, 8)}`;
+export const SOCK_PATH = process.platform === "win32" ? pipePath() : join(OVC_DIR, "daemon.sock");
 export const PID_PATH = join(OVC_DIR, "daemon.pid");
 export const CACHE_DIR = join(OVC_DIR, "cache");
 

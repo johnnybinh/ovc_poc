@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { installTask, uninstallTask } from "../channels/windows.ts";
+import { OVC_DIR } from "../core/ipc.ts";
 
 /** Argv that runs the daemon. Absolute node path: systemd and launchd start with a bare PATH. */
 export function daemonCommand(): string[] {
@@ -53,9 +54,9 @@ ${args}
     <false/>
   </dict>
   <key>StandardOutPath</key>
-  <string>${xml(join(homedir(), ".ovc", "daemon.log"))}</string>
+  <string>${xml(join(OVC_DIR, "daemon.log"))}</string>
   <key>StandardErrorPath</key>
-  <string>${xml(join(homedir(), ".ovc", "daemon.log"))}</string>
+  <string>${xml(join(OVC_DIR, "daemon.log"))}</string>
 </dict>
 </plist>
 `;
@@ -85,7 +86,7 @@ export async function install(): Promise<string[]> {
   await Bun.write(path, unitText(daemonCommand()));
   const out = [`wrote ${path}`];
   if (process.platform === "darwin") {
-    mkdirSync(join(homedir(), ".ovc"), { recursive: true });
+    mkdirSync(OVC_DIR, { recursive: true });
     await run(["launchctl", "bootout", `gui/${process.getuid!()}/${LABEL}`]); // ignore: may not be loaded
     await must(["launchctl", "bootstrap", `gui/${process.getuid!()}`, path]);
     out.push("loaded; it starts at login");

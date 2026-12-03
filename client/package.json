@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "bin": {
-    "ovc": "./src/cli/cli.ts"
+    "ovc-dev": "./src/cli/cli.ts"
   },
   "scripts": {
     "ovc": "bun run src/cli/cli.ts",
