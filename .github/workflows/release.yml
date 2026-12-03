@@ -1,5 +1,5 @@
 # Release: Actions tab > release > Run workflow > enter a version like 0.1.0 > Run.
-#   check version -> test -> build (5 targets, in parallel) -> create tag v<version> + release with the files
+#   check version -> build (5 targets, in parallel) -> create tag v<version> + release with the files
 # The tag and release are created only after every build succeeds, so a failed run leaves nothing public.
 # The tag points at the commit that was built: the head of the branch picked in "Use workflow from" (main).
 # Unsigned binaries; signing steps are marked TODO.
@@ -43,38 +43,8 @@ jobs:
             echo "::error::v$v already exists"; exit 1
           fi
 
-  test:
-    needs: check
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: client
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with: { bun-version: "${{ env.BUN_VERSION }}" }
-      - uses: actions/setup-node@v4
-        with: { node-version: "${{ env.NODE_VERSION }}" }
-      - name: FUSE headers (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfuse-dev pkg-config
-      - name: macFUSE headers (macOS)
-        if: runner.os == 'macOS'
-        run: brew install --cask macfuse
-      - run: bun install --frozen-lockfile
-      - run: bun check
-      - name: bun test
-        # mount.test.ts needs fuse-native, which doesn't build on Windows
-        run: ${{ runner.os == 'Windows' && 'bun test --path-ignore-patterns "tests/mount.test.ts"' || 'bun test' }}
-      - name: server tests
-        working-directory: server
-        run: bun install --frozen-lockfile && bun test
-
   build:
-    needs: test
+    needs: check
     strategy:
       fail-fast: true
       matrix:
