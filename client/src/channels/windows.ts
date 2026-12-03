@@ -614,8 +614,10 @@ const RUN_VALUE = "ovc-daemon";
 
 /** Makes the daemon start at logon, and starts it now. */
 export function installTask(argv: string[]): string[] {
-  // shortcut: node shows a console window at logon; upgrade to a hidden launcher (e.g. conhost --headless)
-  const command = argv.map((a) => `"${a}"`).join(" ");
+  // node is a console program, so started bare it gets a console window at logon, and closing
+  // that window kills the daemon. conhost --headless gives it a console with no window.
+  const conhost = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "conhost.exe");
+  const command = [conhost, "--headless", ...argv].map((a) => (a.includes(" ") || a.includes("\\") ? `"${a}"` : a)).join(" ");
   execFileSync("reg", ["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", command, "/f"], { stdio: "pipe" });
   spawn(argv[0]!, argv.slice(1), { detached: true, stdio: "ignore", windowsHide: true }).unref();
   return [`added ${RUN_VALUE} to ${RUN_KEY}`, "started; it starts at logon"];
