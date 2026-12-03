@@ -7,122 +7,45 @@ at a time, the first time something opens it, then cached locally. Commits are
 content-addressed Merkle trees, so `status`, `commit` and `push` never need to
 read a file nobody opened.
 
-- `client/` holds the `ovc` CLI (Bun), the background daemon (Node) that owns
-  the mounts, and the version control code they share.
-  - `src/core/` is platform-independent: the mount's file tree (`checkout.ts`),
-    the blob cache (`store.ts`), Merkle trees and diffs.
-  - `src/storage/` is the repository: objects, refs, the staging index, push
-    and fetch.
-  - `src/channels/` has one mount backend per OS: FUSE on Linux, macFUSE on
-    macOS, and WinFsp on Windows.
-- `server/` hosts repositories over HTTP and serves a dashboard. It reuses the
-  client's storage code.
+- [Installation](#installation): install a release and use `ovc`.
+- [Development](#development): build and run `ovc` from this repository.
 
-The daemon runs under **Node**, not Bun. Bun's libuv shim doesn't implement
-`uv_sem_init`, which `@cocalc/fuse-native`'s background thread needs, so it
-crashes immediately under `bun run`. The CLI never touches FUSE, so it stays on
-Bun and spawns the daemon as a `node` child process.
+# Installation
 
-## System packages
+## Install
 
-- `unzip` is required by the Bun installer.
-- `pkg-config` is needed to build `@cocalc/fuse-native` against the system's
-  libfuse.
-- `libfuse-dev` provides the FUSE headers and library that `@cocalc/fuse-native`
-  links against at install time.
-- `fuse3` (usually preinstalled) provides `fusermount3`, used to force-unmount
-  a stuck mountpoint.
-
-## macOS (untested POC)
-
-On macOS the daemon mounts through macFUSE's FSKit backend (macOS 15.4+,
-recommended 26+), which needs no kernel extension. Install macFUSE from
-https://macfuse.github.io, enable its file system extension in System
-Settings > General > Login Items & Extensions, then run `bun install` in
-`client/` as below. `@cocalc/fuse-native` builds against macFUSE's libfuse.
-The setup steps are otherwise the same. Mount code is in
-`client/src/channels/macos.ts`.
-
-## Windows (POC)
-
-On Windows the daemon mounts through [WinFsp](https://winfsp.dev), called from
-Node through the `koffi` FFI package; no native build step. Install WinFsp,
-Node and Bun (winget IDs `WinFsp.WinFsp`, `OpenJS.NodeJS.LTS`, `Oven-sh.Bun`),
-then run `bun install` in `client/` and `server/`. `@cocalc/fuse-native` is an
-optional dependency, so its build failing on Windows is expected. Mount points
-are folders (`ovc clone <url> C:\work\repo`) or drive letters (`X:`); a folder
-must be empty or absent, since WinFsp creates it. The daemon listens on the
-named pipe `\\.\pipe\ovc-daemon` (a source checkout, or any other `OVC_HOME`,
-gets its own `ovc-daemon-<hash>` pipe), and `ovc daemon install` starts it at logon
-through the per-user `Run` registry key (no admin needed). Set
-`OVC_WINFSP_DLL` if WinFsp isn't in its default folder, and
-`OVC_WINFSP_TRACE=1` to log every file system callback. Code is in
-`client/src/channels/windows.ts`.
-
-POC limits: the first read of a file not yet cached blocks every other file
-operation until its download ends; and file names are case-sensitive.
-
-## Setup
-
-1. Install the system packages above with your distro's package manager.
-
-2. Install Bun:
-   ```
-   curl -fsSL https://bun.sh/install | bash
-   ```
-   Make sure `~/.bun/bin` is on your `PATH`.
-
-3. Install dependencies in both packages:
-   ```
-   cd server && bun install
-   cd ../client && bun install
-   ```
-   The client install builds `@cocalc/fuse-native`'s native addon via
-   `node-gyp`. Bun blocks its postinstall script the first time; approve it
-   with `bun pm trust @cocalc/fuse-native`.
-
-4. (Optional) Put the source build on your `PATH` as `ovc-dev`:
-   ```
-   cd client && bun link
-   ```
-   The examples below say `ovc`; from a checkout, type `ovc-dev` (or
-   `bun run ovc` in `client/`). `ovc` is the name of an installed release.
-
-## Installing a release
-
-Each release has prebuilt archives and install scripts (rerun to upgrade):
 ```
 curl -fsSL https://github.com/shooting-star-studio/ovc_cli/releases/latest/download/install.sh | sh    # Linux, macOS
 irm https://github.com/shooting-star-studio/ovc_cli/releases/latest/download/install.ps1 | iex         # Windows
 ```
-They install the file system dependency if it's missing and put `ovc` on your
-`PATH`. A release and a source checkout don't share anything: `ovc` keeps its
-state in `~/.ovc` and `ovc-dev` in `~/.ovc-dev`, each with its own daemon, so
-both can run side by side (on different mountpoints). Set `OVC_HOME` to use
-another folder.
 
-Mounts made from source before `ovc-dev` existed are in `~/.ovc`. To keep them
-as `ovc-dev` mounts, move them once (`ovc-dev` prints this hint until you do):
-```
-OVC_HOME=~/.ovc ovc-dev daemon stop && mv ~/.ovc ~/.ovc-dev
-```
+The scripts download the latest release, check its checksum, install the file
+system driver ovc needs if it's missing, and put `ovc` on your `PATH`. Run the
+same command again to upgrade; a running daemon is restarted on the new version.
 
-## Running it
+| | Linux | macOS (untested) | Windows |
+|---|---|---|---|
+| Needs | x64 or arm64, glibc 2.28+ (Ubuntu 20.04+, Debian 10+, RHEL 8+, Fedora) | macOS 15.4+ (26+ recommended) | Windows 10/11, x64 |
+| File system driver | libfuse 2 and `fusermount`; installed with apt or dnf after asking, otherwise install them yourself | [macFUSE](https://macfuse.github.io), installed with Homebrew if you have it; then enable it in System Settings > General > Login Items & Extensions | [WinFsp](https://winfsp.dev), installed with winget or its MSI (one permission prompt) |
+| Installs to | `~/.local/share/ovc`, linked from `~/.local/bin/ovc` | same as Linux | `%LOCALAPPDATA%\Programs\ovc`, added to your user `PATH` |
 
-Create a repository and start the server on it:
-```
-mkdir -p /tmp/origin && cd /tmp/origin
-echo hello > README.md
-ovc init && ovc add . && ovc commit -m "first"
-cd <this repo>/server && bun src/index.ts /tmp/origin
-```
-The server listens on port 3000 (set `PORT` to change it) and serves a
-dashboard at http://localhost:3000.
+Options:
+- Linux/macOS: `... | sh -s -- --version 0.2.0` for a specific release,
+  `--beta` for the newest release with pre-releases included, `--yes` to
+  install packages without asking.
+- Windows: set `$env:OVC_VERSION = "0.2.0"` or `$env:OVC_CHANNEL = "beta"`
+  before running the command.
 
-In another shell, clone it as a mount. The daemon starts on first use:
+To uninstall, run `ovc daemon uninstall` if you used `daemon install`, then
+delete the install folder (and on Windows its `PATH` entry). Your repositories
+and cache are in `~/.ovc`.
+
+## Usage
+
+Clone a server repository as a mount. The daemon starts on first use:
 ```
-ovc clone http://localhost:3000 /tmp/demo
-cd /tmp/demo
+ovc clone http://<server>:3000 ~/work/repo
+cd ~/work/repo
 ```
 
 Use it like any local directory. `ls`, `cat`, `$EDITOR`, `mkdir`, `mv`, `rm`
@@ -136,9 +59,12 @@ ovc push
 
 When done:
 ```
-ovc rm /tmp/demo
+ovc rm ~/work/repo
 ovc daemon stop
 ```
+
+On Windows, mount points are folders (`ovc clone <url> C:\work\repo`) or drive
+letters (`X:`); a folder must be empty or absent, since WinFsp creates it.
 
 ## Commands
 
@@ -155,13 +81,13 @@ Mounts:
   (`~/.config/systemd/user/ovc-daemon.service`) and enables lingering, so it
   comes up at boot and not only at login. On macOS it writes a LaunchAgent
   (`~/Library/LaunchAgents/com.ovc.daemon.plist`), which runs at login: macOS
-  mounts need a GUI session, so a pre-login start isn't possible. The daemon
-  unmounts cleanly on `SIGTERM`, so a reboot or `systemctl --user stop` doesn't
-  leave stuck mountpoints. `ovc daemon uninstall` undoes it.
-  Logs: `journalctl --user -u ovc-daemon -f` on Linux, `daemon.log` in the
-  state folder (see below) on macOS. The service has one name, so use
-  `daemon install` from either a release or a checkout, not both. The service file hardcodes the paths of `node` and this checkout, so
-  rerun `install` after moving either.
+  mounts need a GUI session, so a pre-login start isn't possible. On Windows it
+  adds a per-user `Run` registry entry (no admin needed). The daemon unmounts
+  cleanly on `SIGTERM`, so a reboot or `systemctl --user stop` doesn't leave
+  stuck mountpoints. `ovc daemon uninstall` undoes it. Logs:
+  `journalctl --user -u ovc-daemon -f` on Linux, `daemon.log` in the state
+  folder on macOS.
+- `ovc --version` prints the installed version.
 
 Version control, inside a mount or in a plain folder after `ovc init`:
 - `ovc add`, `status`, `commit -m`, `log`, `diff`, `tree`, `branch`, `push`,
@@ -174,16 +100,15 @@ unmount if that fails).
 
 ## Where data lives
 
-The state folder is `~/.ovc` for an installed release and `~/.ovc-dev` when
-running from source; `OVC_HOME` overrides it.
+All state is in one folder: `~/.ovc` (set `OVC_HOME` to use another).
 
 - A plain folder keeps its repository in `<folder>/.ovc`.
-- A mount keeps its repository outside the mount, in `<state>/repos/<hash>/`,
+- A mount keeps its repository outside the mount, in `~/.ovc/repos/<hash>/`,
   so the mount shows only your files.
 - Mount state is saved after every change: the file tree in
-  `<state>/cache/overlay/<hash>/tree.json`, opened files next to it, and active
-  mounts in `<state>/mounts.json`.
-- Downloaded file contents are in `<state>/cache/blobs/`, shared by all mounts
+  `~/.ovc/cache/overlay/<hash>/tree.json`, opened files next to it, and active
+  mounts in `~/.ovc/mounts.json`.
+- Downloaded file contents are in `~/.ovc/cache/blobs/`, shared by all mounts
   of the same server.
 
 ## Known limitations (POC scope)
@@ -195,3 +120,132 @@ running from source; `OVC_HOME` overrides it.
   disappears from the next commit.
 - A shell inside a mount has to `cd` out and back in after a daemon restart.
 - The server has no authentication; it's for localhost use only.
+- Windows: the first read of a file not yet cached blocks every other file
+  operation until its download ends, and file names are case-sensitive.
+- Release binaries aren't code-signed yet.
+
+# Development
+
+## Layout
+
+- `client/` holds the `ovc` CLI (Bun), the background daemon (Node) that owns
+  the mounts, and the version control code they share.
+  - `src/core/` is platform-independent: the mount's file tree (`checkout.ts`),
+    the blob cache (`store.ts`), Merkle trees and diffs.
+  - `src/storage/` is the repository: objects, refs, the staging index, push
+    and fetch.
+  - `src/channels/` has one mount backend per OS: FUSE on Linux, macFUSE on
+    macOS (`macos.ts`), and WinFsp on Windows (`windows.ts`).
+  - `scripts/package.ts` builds a release archive; `installation/` has the
+    install scripts.
+- `server/` hosts repositories over HTTP and serves a dashboard. It reuses the
+  client's storage code.
+
+The daemon runs under **Node**, not Bun. Bun's libuv shim doesn't implement
+`uv_sem_init`, which `@cocalc/fuse-native`'s background thread needs, so it
+crashes immediately under `bun run`. The CLI never touches FUSE, so it stays on
+Bun and spawns the daemon as a `node` child process. A release bundles its own
+Node for this.
+
+## Prerequisites
+
+- **Linux:** `unzip` (for the Bun installer), `pkg-config` and `libfuse-dev`
+  (to build `@cocalc/fuse-native` against libfuse), and `fuse3` (usually
+  preinstalled; provides `fusermount3` to force-unmount a stuck mountpoint).
+  Plus Node.
+- **macOS (untested):** install [macFUSE](https://macfuse.github.io) and enable
+  its file system extension in System Settings > General > Login Items &
+  Extensions. The daemon mounts through macFUSE's FSKit backend (macOS 15.4+,
+  recommended 26+), which needs no kernel extension; `@cocalc/fuse-native`
+  builds against macFUSE's libfuse. Plus Node.
+- **Windows:** install WinFsp, Node and Bun (winget IDs `WinFsp.WinFsp`,
+  `OpenJS.NodeJS.LTS`, `Oven-sh.Bun`). The daemon calls WinFsp through the
+  `koffi` FFI package, so there's no native build step; `@cocalc/fuse-native`
+  is an optional dependency, so its build failing on Windows is expected. Set
+  `OVC_WINFSP_DLL` if WinFsp isn't in its default folder, and
+  `OVC_WINFSP_TRACE=1` to log every file system callback.
+
+## Setup
+
+1. Install Bun:
+   ```
+   curl -fsSL https://bun.sh/install | bash
+   ```
+   Make sure `~/.bun/bin` is on your `PATH`.
+
+2. Install dependencies in both packages:
+   ```
+   cd server && bun install
+   cd ../client && bun install
+   ```
+   The client install builds `@cocalc/fuse-native`'s native addon via
+   `node-gyp`. Bun blocks its postinstall script the first time; approve it
+   with `bun pm trust @cocalc/fuse-native`.
+
+3. Put the source build on your `PATH` as `ovc-dev`:
+   ```
+   cd client && bun link
+   ```
+   (or run `bun run ovc` in `client/`). `ovc-dev` takes the same commands as
+   `ovc` above.
+
+## Running it locally
+
+Create a repository and start the server on it:
+```
+mkdir -p /tmp/origin && cd /tmp/origin
+echo hello > README.md
+ovc-dev init && ovc-dev add . && ovc-dev commit -m "first"
+cd <this repo>/server && bun src/index.ts /tmp/origin
+```
+The server listens on port 3000 (set `PORT` to change it) and serves a
+dashboard at http://localhost:3000.
+
+In another shell, clone it as a mount and use it as in [Usage](#usage):
+```
+ovc-dev clone http://localhost:3000 /tmp/demo
+```
+
+Tests and type checks, in `client/` or `server/`:
+```
+bun test
+bun check
+```
+
+## ovc-dev next to an installed release
+
+A source checkout and a release don't share anything, so you can install a
+release on your dev machine:
+
+| | Release | Source checkout |
+|---|---|---|
+| Command | `ovc` | `ovc-dev` (`ovc-dev --version` says `dev`) |
+| State folder | `~/.ovc` | `~/.ovc-dev` |
+| Daemon | its own (`\\.\pipe\ovc-daemon` on Windows) | its own (`\\.\pipe\ovc-daemon-<hash>`) |
+
+Use different mountpoints for each, since a mountpoint can only be served by
+one daemon. `OVC_HOME` overrides the state folder for either. `daemon install`
+uses one service name, so run it from one of them only; from a checkout, its
+service file hardcodes the paths of `node` and this checkout, so rerun it after
+moving either.
+
+Mounts made from source before `ovc-dev` existed are in `~/.ovc`. To keep them
+as `ovc-dev` mounts, move them once (`ovc-dev` prints this hint until you do):
+```
+OVC_HOME=~/.ovc ovc-dev daemon stop && mv ~/.ovc ~/.ovc-dev
+```
+
+## Releasing
+
+1. Go to [Releases > Draft a new release](https://github.com/shooting-star-studio/ovc_cli/releases/new),
+   create a tag like `v0.1.0` on `main`, write the notes.
+2. Untick **Set as the latest release** (tick **Set as a pre-release** for a
+   beta), then **Publish release**.
+3. The `release` workflow builds Linux x64/arm64, macOS arm64/x64 and Windows
+   x64, attaches the archives, `SHA256SUMS` and the install scripts, and marks
+   the release latest when every build succeeds. If a build fails, the release
+   stays without files and isn't latest; fix it and re-run the failed jobs.
+
+Actions > release > **Run workflow** builds all archives without touching a
+release (a dry run). To build the archive for your own machine:
+`cd client && bun scripts/package.ts 0.0.0-dev` (output in `client/dist/`).
