@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { daemonCommand, install, uninstall } from "./boot.ts";
 import { diffTrees, type Change } from "../core/diff.ts";
 import { ignoredPath } from "../core/ignore.ts";
-import { repoDir, send, SOCK_PATH, type Response } from "../core/ipc.ts";
+import { FROM_SOURCE, OVC_DIR, RELEASE_DIR, repoDir, send, SOCK_PATH, type Response } from "../core/ipc.ts";
 import { fileMode, flattenTree, type Entry, type TreeLoader, type WorkFile } from "../core/merkle.ts";
 import type { TreeEntry } from "../core/remote-client.ts";
 import { childPath } from "../core/util.ts";
@@ -232,7 +232,7 @@ const commands: Record<string, Command> = {
     }
     const code = report(await send({ cmd: "shutdown" }));
     if (sub === "stop") return code;
-    // the new daemon remounts what the old one had, from ~/.ovc/mounts.json
+    // the new daemon remounts what the old one had, from mounts.json in the state folder
     for (let i = 0; i < 50 && (await socketExists()); i++) await new Promise((r) => setTimeout(r, 100));
     await ensureDaemon();
     return 0;
@@ -451,6 +451,17 @@ export async function main(argv: string[], cwd = process.cwd()): Promise<number>
   if (cmd === "--version" || cmd === "-v" || cmd === "version") {
     console.log(`ovc ${VERSION}`);
     return 0;
+  }
+  // From source, state moved from ~/.ovc to ~/.ovc-dev. Say so until ~/.ovc-dev exists, but don't move anything:
+  // ~/.ovc may belong to an installed release, which can't be told apart from earlier dev state.
+  if (FROM_SOURCE && !process.env.OVC_HOME && !existsSync(OVC_DIR) && existsSync(RELEASE_DIR)) {
+    console.error(
+      `note: ovc-dev (running from source) now keeps its state in ${OVC_DIR}; ${RELEASE_DIR} is for an installed release.\n` +
+        `      To keep the mounts you made from source in ${RELEASE_DIR}, move them once:\n` +
+        (process.platform === "win32"
+          ? `      $env:OVC_HOME="${RELEASE_DIR}"; ovc-dev daemon stop; Remove-Item Env:OVC_HOME; Move-Item "${RELEASE_DIR}" "${OVC_DIR}"`
+          : `      OVC_HOME=${RELEASE_DIR} ovc-dev daemon stop && mv ${RELEASE_DIR} ${OVC_DIR}`),
+    );
   }
   const run = cmd && Object.hasOwn(commands, cmd) ? commands[cmd] : undefined;
   if (!run) {
