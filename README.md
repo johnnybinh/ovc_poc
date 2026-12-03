@@ -42,7 +42,8 @@ and cache are in `~/.ovc`.
 
 ## Usage
 
-Clone a server repository as a mount. The daemon starts on first use:
+Clone a server repository as a mount. The daemon starts on first use. (The
+server runs from this repository: see [Running it locally](#running-it-locally).)
 ```
 ovc clone http://<server>:3000 ~/work/repo
 cd ~/work/repo
@@ -214,17 +215,19 @@ bun check
 
 ## ovc-dev next to an installed release
 
-A source checkout and a release don't share anything, so you can install a
-release on your dev machine:
+You can install a release on your dev machine. Both talk to the same servers
+(clone, pull and push work from either, against the same server and
+repository); only their local state is separate:
 
 | | Release | Source checkout |
 |---|---|---|
 | Command | `ovc` | `ovc-dev` (`ovc-dev --version` says `dev`) |
 | State folder | `~/.ovc` | `~/.ovc-dev` |
 | Daemon | its own (`\\.\pipe\ovc-daemon` on Windows) | its own (`\\.\pipe\ovc-daemon-<hash>`) |
+| Server | any ovc server | the same ones |
 
 Use different mountpoints for each, since a mountpoint can only be served by
-one daemon. `OVC_HOME` overrides the state folder for either. `daemon install`
+one daemon, and run commands inside a mount with the CLI that cloned it. `OVC_HOME` overrides the state folder for either. `daemon install`
 uses one service name, so run it from one of them only; from a checkout, its
 service file hardcodes the paths of `node` and this checkout, so rerun it after
 moving either.
