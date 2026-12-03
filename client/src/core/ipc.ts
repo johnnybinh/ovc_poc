@@ -45,8 +45,9 @@ export function send(req: Request): Promise<Response> {
       socket.end();
       try {
         resolve(JSON.parse(buf.slice(0, nl)));
-      } catch (e) {
-        reject(e);
+      } catch {
+        // daemons from before unknown commands got an error reply send back "undefined"
+        reject(new Error(`daemon sent an unexpected reply to '${req.cmd}'; it may be outdated, run ovc daemon restart`));
       }
     });
     socket.on("error", reject);
