@@ -33,6 +33,7 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
       - name: libfuse (builds fuse-native for the mount tests)
         # an Ubuntu mirror can hang: time out each request, retry, and give the step 5 minutes in all
         timeout-minutes: 5
@@ -41,14 +42,20 @@ jobs:
           sudo apt-get "${APT[@]}" update -q
           sudo apt-get "${APT[@]}" install -yq --no-install-recommends libfuse-dev fuse pkg-config
       - uses: oven-sh/setup-bun@v2
+        timeout-minutes: 3
         with: { bun-version: "${{ env.BUN_VERSION }}" }
       - uses: actions/setup-node@v4
+        timeout-minutes: 3
         with: { node-version: "${{ env.NODE_VERSION }}" }
       - run: bun install --frozen-lockfile
+        timeout-minutes: 5
       - run: bun check
+        timeout-minutes: 5
       - run: bun test
+        timeout-minutes: 10
       # The daemon runs under Node, which is stricter than Bun about import cycles: load its modules there.
       - name: Daemon modules load under Node
+        timeout-minutes: 2
         run: node --input-type=module -e "await import('./src/core/ipc.ts'); await import('./src/core/remote-client.ts'); await import('./src/storage/sync.ts')"
 
   server:
@@ -65,29 +72,37 @@ jobs:
       OVC_TEST_S3_SECRET: ovctest-secret # throwaway MinIO inside this job only
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
       # MinIO stopped publishing free images (quay.io/minio and minio/* on Docker Hub refuse pulls);
       # pgsty/minio and pgsty/mc are maintained community builds of the same server and client.
       - name: Start MongoDB and MinIO
+        timeout-minutes: 5
         working-directory: .
         run: |
           docker run -d --name mongo -p 27017:27017 mongo:8
           docker run -d --name minio -p 9100:9000 \
             -e MINIO_ROOT_USER="$OVC_TEST_S3_KEY" -e MINIO_ROOT_PASSWORD="$OVC_TEST_S3_SECRET" \
             pgsty/minio:latest server /data
+          up=0
           for _ in $(seq 60); do
             docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 \
-              && curl -sf http://127.0.0.1:9100/minio/health/live >/dev/null && break
+              && curl -sf --max-time 5 http://127.0.0.1:9100/minio/health/live >/dev/null && { up=1; break; }
             sleep 1
           done
+          [[ $up == 1 ]] || { echo "::error::MongoDB or MinIO did not start within 60s"; docker logs mongo | tail -20; docker logs minio | tail -20; exit 1; }
           docker run --rm --network host --entrypoint sh pgsty/mc:latest -c \
             "mc alias set t $OVC_TEST_S3_ENDPOINT $OVC_TEST_S3_KEY $OVC_TEST_S3_SECRET >/dev/null && mc mb -p t/$OVC_TEST_S3_BUCKET"
       - uses: oven-sh/setup-bun@v2
+        timeout-minutes: 3
         with: { bun-version: "${{ env.BUN_VERSION }}" }
       # server/ imports client/src, so the client's dependencies must be there too
       - run: bun install --frozen-lockfile
+        timeout-minutes: 5
       - run: bun install --frozen-lockfile
+        timeout-minutes: 5
         working-directory: client
       - run: bun test
+        timeout-minutes: 10
 
   web:
     runs-on: ubuntu-24.04
@@ -97,22 +112,30 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
       - uses: actions/setup-node@v4
+        timeout-minutes: 3
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --no-audit --no-fund
+        timeout-minutes: 5
       - run: npm run typecheck
+        timeout-minutes: 5
       - run: npm run build
+        timeout-minutes: 10
 
   chart:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
       - uses: azure/setup-helm@v4
+        timeout-minutes: 3
       - name: helm lint + template (dev and prod values)
+        timeout-minutes: 3
         run: |
           for env in dev prod; do
             helm lint deploy/helm/ovc-server -f deploy/helm/ovc-server/values-$env.yaml
@@ -133,6 +156,7 @@ jobs:
     concurrency: { group: deploy-dev, cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
       - name: SSH key
         env:
           VPS_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
@@ -142,15 +166,17 @@ jobs:
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
       - name: deploy.sh dev
+        timeout-minutes: 25
         env:
           VPS_HOST: ${{ secrets.REGISTRY_HOST }}
           VPS_USER: ${{ secrets.REGISTRY_USER }}
           VPS_PORT: ${{ vars.REGISTRY_PORT || '22' }}
         run: TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" .claude/skills/vps/scripts/deploy.sh dev
       - name: Public check
+        timeout-minutes: 2
         run: |
-          curl -sf https://ovc-api-dev.shootingstarslab.tech/healthz
-          curl -sf -o /dev/null -w "web: %{http_code}\n" https://ovc-dev.shootingstarslab.tech/login
+          curl -sf --max-time 20 --retry 3 --retry-all-errors https://ovc-api-dev.shootingstarslab.tech/healthz
+          curl -sf --max-time 20 --retry 3 --retry-all-errors -o /dev/null -w "web: %{http_code}\n" https://ovc-dev.shootingstarslab.tech/login
 
   deploy-prod:
     needs: [client, server, web, chart]
@@ -163,9 +189,11 @@ jobs:
     concurrency: { group: deploy-prod, cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
         with: { fetch-depth: 0 }
       # only ship what is already on main (and so already ran on dev)
       - name: Tag is on main
+        timeout-minutes: 1
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
             || { echo "::error::$GITHUB_REF_NAME is not on main; tag a commit that was merged to main"; exit 1; }
@@ -178,6 +206,7 @@ jobs:
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
       - name: deploy.sh prod
+        timeout-minutes: 25
         env:
           VPS_HOST: ${{ secrets.REGISTRY_HOST }}
           VPS_USER: ${{ secrets.REGISTRY_USER }}
@@ -185,6 +214,7 @@ jobs:
           CONFIRM_PROD: "yes" # the tag is the confirmation
         run: TAG="${GITHUB_REF_NAME//\//-}" .claude/skills/vps/scripts/deploy.sh prod
       - name: Public check
+        timeout-minutes: 2
         run: |
-          curl -sf https://ovc-api.shootingstarslab.tech/healthz
-          curl -sf -o /dev/null -w "web: %{http_code}\n" https://ovc.shootingstarslab.tech/login
+          curl -sf --max-time 20 --retry 3 --retry-all-errors https://ovc-api.shootingstarslab.tech/healthz
+          curl -sf --max-time 20 --retry 3 --retry-all-errors -o /dev/null -w "web: %{http_code}\n" https://ovc.shootingstarslab.tech/login

@@ -19,8 +19,8 @@ fi
 : "${VPS_USER:?VPS_USER missing in .env}"
 VPS_PORT="${VPS_PORT:-22}"
 TARGET="${VPS_USER}@${VPS_HOST}"
-SSH_OPTS=(-p "$VPS_PORT" -o ConnectTimeout=10 -o ServerAliveInterval=30)
-SCP_OPTS=(-P "$VPS_PORT" -o ConnectTimeout=10)
+SSH_OPTS=(-p "$VPS_PORT" -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+SCP_OPTS=(-P "$VPS_PORT" -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
 # Key auth first. Password via sshpass only when it is set AND sshpass exists;
 # otherwise ssh prompts interactively.
