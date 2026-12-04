@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, realpathSync } from "node:fs";
-import { rm, truncate } from "node:fs/promises";
+import { cp, mkdir, rename, rm, truncate } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { daemonCommand, install, uninstall } from "./boot.ts";
@@ -167,6 +167,58 @@ function mountRepo(mountpoint: string): Repository {
 async function openRepo(cwd: string): Promise<Repository> {
   const mountpoint = await mountOf(cwd);
   return mountpoint ? mountRepo(mountpoint) : Repository.find(cwd);
+}
+
+/**
+ * Turns the plain folder `repo` into a mount of `remote` at the same path. Its `.ovc` moves to the
+ * state folder, where a mount keeps its metadata, and the daemon mounts HEAD's files over the folder,
+ * reading committed content from the local object store. Only a clean folder is mounted: the mount
+ * hides what is on disk, so changes that aren't committed would seem to vanish. Nothing on disk is
+ * deleted; `ovc rm` shows the folder's own files again.
+ */
+async function mountInPlace(repo: Repository, remote: string): Promise<number> {
+  const mountpoint = canonical(repo.root);
+  const notMounted = (why: string) => {
+    console.log(`Not mounted: ${why}`);
+    return 0; // the remote was added; push and pull work in a plain folder too
+  };
+  if (process.platform === "win32") return notMounted("WinFsp can only mount on an empty folder; use ovc clone <url> <folder>");
+  const { staged, unstaged, untracked } = await repo.statusDetailed();
+  if (staged.length || unstaged.length || untracked.length) {
+    return notMounted("commit or remove your changes first (see ovc status), then run ovc remote add again");
+  }
+  const ovc = repoDir(mountpoint);
+  if (existsSync(ovc)) return notMounted(`${mountpoint} was mounted before; its state is still in ${ovc}`);
+
+  const entries: TreeEntry[] = [];
+  const head = await repo.headTree();
+  for (const [path, e] of head ? await flattenTree(head, repo.loader()) : []) {
+    if (e.type === "blob") entries.push({ path, size: e.size, mode: e.mode, blobId: e.hash });
+  }
+  await ensureDaemon();
+  await mkdir(dirname(ovc), { recursive: true });
+  await moveDir(repo.ovc, ovc);
+  const res = await send({ cmd: "mount", remote, mountpoint, entries }).catch((e) => ({ ok: false, error: String(e) }) as const);
+  if (!res.ok) {
+    await moveDir(ovc, repo.ovc); // back to a plain folder, as before
+    return notMounted(res.error);
+  }
+  // the index held disk mtimes; a mount has none, so rebuild it from HEAD
+  await mountRepo(mountpoint).resetIndexToTree(head);
+  console.log(`Mounted ${remote} at ${mountpoint}`);
+  console.log(`Your shell still shows the folder underneath; run: cd ${JSON.stringify(mountpoint)}`);
+  return 0;
+}
+
+/** rename, or copy then delete when `from` and `to` are on different disks. */
+async function moveDir(from: string, to: string) {
+  try {
+    await rename(from, to);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+    await cp(from, to, { recursive: true });
+    await rm(from, { recursive: true, force: true });
+  }
 }
 
 type Command = (args: string[], cwd: string) => Promise<number>;
@@ -452,11 +504,14 @@ const commands: Record<string, Command> = {
   },
 
   async remote([sub, name, url], cwd) {
-    const repo = await openRepo(cwd);
     if (sub !== "add" || !name || !url) throw new Error("usage: ovc remote add <name> <url>");
+    const inMount = await mountOf(cwd);
+    const repo = inMount ? mountRepo(inMount) : await Repository.find(cwd);
     await repo.setRemote(name, url);
     console.log(`Added remote '${name}': ${url}`);
-    return 0;
+    // a plain folder's origin turns it into a mount, as if it had been cloned there
+    if (inMount || name !== "origin") return 0;
+    return mountInPlace(repo, url);
   },
 
   async pull([remoteName = "origin", branchName], cwd) {
