@@ -3,7 +3,7 @@ import { mkdirSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "
 import { createHash } from "crypto";
 import { join } from "path";
 import type Fuse from "@cocalc/fuse-native";
-import { OVC_DIR, SOCK_PATH, PID_PATH, CACHE_DIR, repoDir } from "./core/ipc.ts";
+import { OVC_DIR, SOCK_PATH, PID_PATH, CACHE_DIR, overlayDir, repoDir } from "./core/ipc.ts";
 import { localBlobs } from "./storage/objects.ts";
 import type { Request, Response } from "./core/ipc.ts";
 import type { TreeEntry } from "./core/remote-client.ts";
@@ -56,7 +56,7 @@ async function handleMount(remote: string, mountpoint: string, entries?: TreeEnt
   let checkout: Checkout;
   try {
     // restores the saved tree (and local edits) if this mountpoint was mounted before
-    checkout = new Checkout(store, join(CACHE_DIR, "overlay", hashOf(mountpoint)), mountpoint);
+    checkout = new Checkout(store, overlayDir(mountpoint), mountpoint);
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }

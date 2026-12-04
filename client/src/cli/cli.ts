@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { daemonCommand, install, uninstall } from "./boot.ts";
 import { diffTrees, type Change } from "../core/diff.ts";
 import { ignoredPath } from "../core/ignore.ts";
-import { FROM_SOURCE, OVC_DIR, RELEASE_DIR, repoDir, send, SOCK_PATH, type Response } from "../core/ipc.ts";
+import { FROM_SOURCE, OVC_DIR, overlayDir, RELEASE_DIR, repoDir, send, SOCK_PATH, type Response } from "../core/ipc.ts";
 import { fileMode, flattenTree, type Entry, type TreeLoader, type WorkFile } from "../core/merkle.ts";
 import type { TreeEntry } from "../core/remote-client.ts";
 import { removeToken, saveToken, serverKey, tokensPath } from "../core/auth-token.ts";
@@ -188,7 +188,15 @@ async function mountInPlace(repo: Repository, remote: string): Promise<number> {
     return notMounted("commit or remove your changes first (see ovc status), then run ovc remote add again");
   }
   const ovc = repoDir(mountpoint);
-  if (existsSync(ovc)) return notMounted(`${mountpoint} was mounted before; its state is still in ${ovc}`);
+  // a mount here that was removed (ovc rm, or a clone into this path) left its history and local
+  // edits behind; this folder's own .ovc wins, and the old state is kept aside, not deleted
+  const overlay = overlayDir(mountpoint);
+  const stale = [ovc, overlay].filter((d) => existsSync(d));
+  if (stale.length) {
+    const suffix = `.replaced-${Date.now()}`;
+    for (const d of stale) await rename(d, d + suffix);
+    console.log(`Moved aside the state of an earlier mount at ${mountpoint}: ${stale.map((d) => d + suffix).join(", ")}`);
+  }
 
   const entries: TreeEntry[] = [];
   const head = await repo.headTree();

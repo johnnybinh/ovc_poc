@@ -26,6 +26,10 @@ export const CACHE_DIR = join(OVC_DIR, "cache");
 export const repoDir = (mountpoint: string) =>
   join(OVC_DIR, "repos", createHash("sha256").update(mountpoint).digest("hex").slice(0, 16));
 
+/** A mount's saved tree and local edits (tree.json plus overlay copies). */
+export const overlayDir = (mountpoint: string) =>
+  join(CACHE_DIR, "overlay", createHash("sha256").update(mountpoint).digest("hex").slice(0, 16));
+
 export type Request =
   // entries: the commit's files, used only when the mountpoint has no saved tree yet
   | { cmd: "mount"; remote: string; mountpoint: string; entries?: TreeEntry[] }
