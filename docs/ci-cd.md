@@ -4,12 +4,13 @@ Workflow: [`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml). Runs 
 
 | Event | Jobs |
 |---|---|
-| Pull request, push to `main` | `client`, `server`, `web`, `chart` (tests only) |
-| Push a tag `v*` (e.g. `v0.3.0`) | the four tests → `deploy-dev`, image tag = the git tag |
-| Actions → ci-cd → Run workflow | the four tests → `deploy-dev`, image tag = `<UTC date>-<commit>` |
+| Pull request | `client`, `server`, `web`, `chart` (tests only) |
+| Push to `main` (merging a PR) | the four tests → `deploy-dev`, image tag `<UTC date>-<commit>` |
+| Push a tag `v*` (e.g. `v0.3.0`) | the four tests → `deploy-prod`, image tag = the git tag. The tag must point at a commit on `main`. |
+| Actions → ci-cd → Run workflow | the four tests → `deploy-dev` (redeploy without a new commit) |
 
-Only **dev** is deployed by CI for now. Prod is deployed by hand: `.claude/skills/vps/scripts/deploy.sh prod`.
-A GitHub release (`release.yml`) creates a `v*` tag too, so publishing a release also deploys dev.
+So a commit reaches dev when it is merged, and prod only when you tag it.
+A GitHub release (`release.yml`) creates a `v*` tag too, so publishing a CLI release also deploys prod.
 
 What each job checks:
 
@@ -62,12 +63,26 @@ Only if SSH is not on port 22:
 (set -a; source .env; gh variable set VPS_PORT --body "${VPS_PORT:-22}")
 ```
 
-### 3. Environment
+### 3. Environments
 
-Create the `dev` environment (no reviewers, no branch rule, so tags can deploy to it):
+Create `dev` and `prod`. Neither needs reviewers: merging is the gate for dev, the tag is the gate for prod.
 
 ```bash
 gh api -X PUT repos/shooting-star-studio/ovc_cli/environments/dev >/dev/null
+```
+
+```bash
+gh api -X PUT repos/shooting-star-studio/ovc_cli/environments/prod >/dev/null
+```
+
+Optional, for a second gate before prod: Settings → Environments → `prod` → Required reviewers.
+
+### After the first prod deploy
+
+Prod has sign-up closed. Create the first account inside an api pod, then type the password when asked:
+
+```bash
+.claude/skills/vps/scripts/run.sh 'kubectl -n ovc-server-prod exec -it deploy/ovc-api -c api -- bun server/src/admin.ts create-user <username> <email>'
 ```
 
 ### 4. Files the workflow needs in git
@@ -76,19 +91,20 @@ gh api -X PUT repos/shooting-star-studio/ovc_cli/environments/dev >/dev/null
 
 ## Day to day
 
-- **Deploy dev:** tag the commit and push the tag:
+- **Dev:** merge a PR into `main`. Dev updates by itself.
+- **Prod:** check the change on dev, then tag that commit on `main` and push the tag:
   ```bash
-  git tag v0.3.0 && git push origin v0.3.0
+  git switch main && git pull && git tag v0.3.0 && git push origin v0.3.0
   ```
   The run shows under Actions → ci-cd. If a test fails, nothing is deployed.
-- **Redeploy without a new tag:** Actions → ci-cd → Run workflow.
+- **Redeploy dev without a new commit:** Actions → ci-cd → Run workflow.
 - **Roll back:**
   ```bash
-  .claude/skills/vps/scripts/rollback.sh dev
+  .claude/skills/vps/scripts/rollback.sh prod
   ```
-  or rerun an older tag's deploy job.
+  (or `dev`), or rerun an older tag's deploy job.
 
 ## Security notes
 
-- `VPS_USER` is the account `deploy.sh` already uses (root on the shared host). Anyone who can push a `v*` tag can deploy dev and so run commands there. Protect `main` (require a pull request) and limit who may create `v*` tags (Settings → Rules → Rulesets → tag rule).
+- `VPS_USER` is the account `deploy.sh` already uses (root on the shared host). Anyone who can merge to `main` or push a `v*` tag can deploy, and so run commands there. Protect `main` (require a pull request) and limit who may create `v*` tags (Settings → Rules → Rulesets → tag rule).
 - To revoke CI access, delete the `ovc-github-deploy` line from the VPS user's `~/.ssh/authorized_keys` and delete the `VPS_SSH_KEY` secret.

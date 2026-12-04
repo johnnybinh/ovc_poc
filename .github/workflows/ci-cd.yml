@@ -1,11 +1,11 @@
-# CI/CD for ovc-api (server/) + web (web/) on the VPS cluster. Only dev is deployed for now.
-#   pull request, push to main  -> test
-#   push a tag v*               -> test -> deploy dev (image tag = the git tag)
-#   Run workflow (Actions tab)  -> test -> deploy dev (redeploy without a new tag)
+# CI/CD for ovc-api (server/) + web (web/) on the VPS cluster.
+#   pull request               -> test
+#   push to main (merge a PR)  -> test -> deploy dev   (image tag <date>-<commit>)
+#   push a tag v* on main      -> test -> deploy prod  (image tag = the git tag)
+#   Run workflow (Actions tab) -> test -> redeploy dev
 # Deploying runs .claude/skills/vps/scripts/deploy.sh over SSH, the same script used by hand:
 # images are built on the VPS, pushed to its registry, then helm upgrade --atomic (rolls back on failure).
-# Prod is deployed by hand for now: .claude/skills/vps/scripts/deploy.sh prod
-# Setup (secrets, environment, deploy key): docs/ci-cd.md
+# Setup (secrets, environments, deploy key): docs/ci-cd.md
 name: ci-cd
 
 on:
@@ -111,7 +111,9 @@ jobs:
 
   deploy-dev:
     needs: [client, server, web, chart]
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     environment:
       name: dev
@@ -132,13 +134,44 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-        # a tag push uses the git tag (e.g. v0.3.0); Run workflow uses <date>-<commit>
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then TAG="${GITHUB_REF_NAME//\//-}"
-          else TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"; fi
-          echo "image tag: $TAG"
-          TAG="$TAG" .claude/skills/vps/scripts/deploy.sh dev
+        run: TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" .claude/skills/vps/scripts/deploy.sh dev
       - name: Public check
         run: |
           curl -sf https://ovc-api-dev.shootingstarslab.tech/healthz
           curl -sf -o /dev/null -w "web: %{http_code}\n" https://ovc-dev.shootingstarslab.tech/login
+
+  deploy-prod:
+    needs: [client, server, web, chart]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment:
+      name: prod
+      url: https://ovc.shootingstarslab.tech
+    concurrency: { group: deploy-prod, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      # only ship what is already on main (and so already ran on dev)
+      - name: Tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main; tag a commit that was merged to main"; exit 1; }
+      - name: SSH key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: deploy.sh prod
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          CONFIRM_PROD: "yes" # the tag is the confirmation
+        run: TAG="${GITHUB_REF_NAME//\//-}" .claude/skills/vps/scripts/deploy.sh prod
+      - name: Public check
+        run: |
+          curl -sf https://ovc-api.shootingstarslab.tech/healthz
+          curl -sf -o /dev/null -w "web: %{http_code}\n" https://ovc.shootingstarslab.tech/login
