@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
 import { join } from "path";
+import { EMPTY_HASH } from "./hash.ts";
 import { fetchBlob } from "./remote-client.ts";
 
 /** Reads a blob already committed locally, or null. Lets the cache skip the network for those. */
@@ -56,6 +57,7 @@ export class BlobStore {
 
   /** A blob already in the local object store, else from the remote. Both are hash-checked above. */
   private async read(blobId: string): Promise<Uint8Array> {
+    if (blobId === EMPTY_HASH) return new Uint8Array(); // the server may hold the empty tree under it
     const committed = await this.local?.(blobId);
     if (committed) return new Uint8Array(committed);
     return new Uint8Array(await fetchBlob(this.remote, blobId));

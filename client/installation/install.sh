@@ -202,13 +202,16 @@ say "installed $("$INSTALL_DIR/ovc" --version) to $INSTALL_DIR"
 
 # ---------------------------------------------------------------- daemon
 
-# The service manager restarts its own daemon; otherwise restart one only if it was running.
+# Upgrades restart the service; a first install sets it up so mounts come back at login. Without a
+# systemd user manager (e.g. WSL without systemd) ovc starts the daemon itself, so restart one only if it was running.
 unit="$HOME/.config/systemd/user/ovc-daemon.service"
 plist="$HOME/Library/LaunchAgents/com.ovc.daemon.plist"
 if [ "$OS" = linux ] && [ -f "$unit" ] && has systemctl; then
   systemctl --user restart ovc-daemon.service && say "restarted the ovc daemon service"
 elif [ "$OS" = darwin ] && [ -f "$plist" ]; then
   launchctl kickstart -k "gui/$(id -u)/com.ovc.daemon" && say "restarted the ovc daemon agent"
+elif { [ "$OS" = darwin ] || systemctl --user show-environment >/dev/null 2>&1; } && "$INSTALL_DIR/ovc" daemon install; then
+  say "the ovc daemon starts at login"
 elif "$INSTALL_DIR/ovc" daemon status 2>/dev/null | grep -q "daemon running"; then
   "$INSTALL_DIR/ovc" daemon restart >/dev/null && say "restarted the ovc daemon"
 fi

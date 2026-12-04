@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename } from "node:fs/promises";
 import { inflateRawSync } from "node:zlib";
 import { dirname, join } from "node:path";
-import { isHash, sha256 } from "../core/hash.ts";
+import { EMPTY_HASH, isHash, sha256 } from "../core/hash.ts";
 import type { Entry } from "../core/merkle.ts";
 
 export type Person = { name: string; email: string };
@@ -135,7 +135,8 @@ export async function readRaw(ovc: string, hash: string): Promise<Uint8Array> {
 }
 
 export const writeBlob = writeRaw;
-export const readBlob = readRaw;
+// the object under EMPTY_HASH may be the empty tree, so never read it as a file
+export const readBlob = async (ovc: string, hash: string) => (hash === EMPTY_HASH ? new Uint8Array() : readRaw(ovc, hash));
 
 const writeJson = (ovc: string, hash: string, value: unknown) =>
   writeRaw(ovc, hash, new TextEncoder().encode(JSON.stringify(value)));
@@ -150,6 +151,7 @@ export const writeTree = (ovc: string, hash: string, entries: Entry[]) =>
   writeJson(ovc, hash, { type: "tree", entries });
 
 export async function readTree(ovc: string, hash: string): Promise<Entry[]> {
+  if (hash === EMPTY_HASH) return []; // the object stored under it may be the empty file
   return (await readTyped<{ entries: Entry[] }>(ovc, hash, "tree")).entries;
 }
 
