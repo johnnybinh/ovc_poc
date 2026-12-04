@@ -3,10 +3,12 @@
 #   push to main (merge a PR)  -> test -> deploy dev   (image tag <date>-<commit>)
 #   push a tag v* on main      -> test -> deploy prod  (image tag = the git tag)
 #   Run workflow (Actions tab) -> test -> redeploy dev
+# GitHub secrets REGISTRY_SSH_KEY/_KNOWN_HOSTS/_HOST/_USER and variable REGISTRY_PORT are passed to
+# the scripts as VPS_* (the names they read from .env when run by hand).
 # Deploying runs .claude/skills/vps/scripts/deploy.sh over SSH, the same script used by hand:
 # images are built on the VPS, pushed to its registry, then helm upgrade --atomic (rolls back on failure).
 # Setup (secrets, environments, deploy key): docs/ci-cd.md
-name: ci-cd
+name: deploy
 
 on:
   pull_request:
@@ -123,17 +125,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: SSH key
         env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.REGISTRY_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
       - name: deploy.sh dev
         env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          VPS_HOST: ${{ secrets.REGISTRY_HOST }}
+          VPS_USER: ${{ secrets.REGISTRY_USER }}
+          VPS_PORT: ${{ vars.REGISTRY_PORT || '22' }}
         run: TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" .claude/skills/vps/scripts/deploy.sh dev
       - name: Public check
         run: |
@@ -158,17 +160,17 @@ jobs:
             || { echo "::error::$GITHUB_REF_NAME is not on main; tag a commit that was merged to main"; exit 1; }
       - name: SSH key
         env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_SSH_KEY: ${{ secrets.REGISTRY_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.REGISTRY_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
       - name: deploy.sh prod
         env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          VPS_HOST: ${{ secrets.REGISTRY_HOST }}
+          VPS_USER: ${{ secrets.REGISTRY_USER }}
+          VPS_PORT: ${{ vars.REGISTRY_PORT || '22' }}
           CONFIRM_PROD: "yes" # the tag is the confirmation
         run: TAG="${GITHUB_REF_NAME//\//-}" .claude/skills/vps/scripts/deploy.sh prod
       - name: Public check

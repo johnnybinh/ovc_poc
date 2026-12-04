@@ -1,13 +1,13 @@
 # CI/CD
 
-Workflow: [`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml). Runs on GitHub-hosted runners. Nothing is installed on the VPS.
+Workflow: [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml). Runs on GitHub-hosted runners. Nothing is installed on the VPS.
 
 | Event | Jobs |
 |---|---|
 | Pull request | `client`, `server`, `web`, `chart` (tests only) |
 | Push to `main` (merging a PR) | the four tests → `deploy-dev`, image tag `<UTC date>-<commit>` |
 | Push a tag `v*` (e.g. `v0.3.0`) | the four tests → `deploy-prod`, image tag = the git tag. The tag must point at a commit on `main`. |
-| Actions → ci-cd → Run workflow | the four tests → `deploy-dev` (redeploy without a new commit) |
+| Actions → deploy → Run workflow | the four tests → `deploy-dev` (redeploy without a new commit) |
 
 So a commit reaches dev when it is merged, and prod only when you tag it.
 A GitHub release (`release.yml`) creates a `v*` tag too, so publishing a CLI release also deploys prod.
@@ -43,24 +43,26 @@ ssh-keygen -t ed25519 -f ~/.ssh/ovc_github_deploy -N "" -C ovc-github-deploy
 
 ### 2. Secrets
 
+GitHub names: `REGISTRY_SSH_KEY`, `REGISTRY_KNOWN_HOSTS`, `REGISTRY_HOST`, `REGISTRY_USER`, and variable `REGISTRY_PORT`. The workflow hands them to the scripts as `VPS_*`.
+
 These commands read the values from files or `.env`, so none of them is printed:
 
 ```bash
-gh secret set VPS_SSH_KEY < ~/.ssh/ovc_github_deploy
+gh secret set REGISTRY_SSH_KEY < ~/.ssh/ovc_github_deploy
 ```
 
 ```bash
-(set -a; source .env; ssh-keyscan -p "${VPS_PORT:-22}" "$VPS_HOST" 2>/dev/null | gh secret set VPS_KNOWN_HOSTS)
+(set -a; source .env; ssh-keyscan -p "${VPS_PORT:-22}" "$VPS_HOST" 2>/dev/null | gh secret set REGISTRY_KNOWN_HOSTS)
 ```
 
 ```bash
-(set -a; source .env; printf %s "$VPS_HOST" | gh secret set VPS_HOST; printf %s "$VPS_USER" | gh secret set VPS_USER)
+(set -a; source .env; printf %s "$VPS_HOST" | gh secret set REGISTRY_HOST; printf %s "$VPS_USER" | gh secret set REGISTRY_USER)
 ```
 
 Only if SSH is not on port 22:
 
 ```bash
-(set -a; source .env; gh variable set VPS_PORT --body "${VPS_PORT:-22}")
+(set -a; source .env; gh variable set REGISTRY_PORT --body "${VPS_PORT:-22}")
 ```
 
 ### 3. Environments
@@ -96,8 +98,8 @@ Prod has sign-up closed. Create the first account inside an api pod, then type t
   ```bash
   git switch main && git pull && git tag v0.3.0 && git push origin v0.3.0
   ```
-  The run shows under Actions → ci-cd. If a test fails, nothing is deployed.
-- **Redeploy dev without a new commit:** Actions → ci-cd → Run workflow.
+  The run shows under Actions → deploy. If a test fails, nothing is deployed.
+- **Redeploy dev without a new commit:** Actions → deploy → Run workflow.
 - **Roll back:**
   ```bash
   .claude/skills/vps/scripts/rollback.sh prod
@@ -107,4 +109,4 @@ Prod has sign-up closed. Create the first account inside an api pod, then type t
 ## Security notes
 
 - `VPS_USER` is the account `deploy.sh` already uses (root on the shared host). Anyone who can merge to `main` or push a `v*` tag can deploy, and so run commands there. Protect `main` (require a pull request) and limit who may create `v*` tags (Settings → Rules → Rulesets → tag rule).
-- To revoke CI access, delete the `ovc-github-deploy` line from the VPS user's `~/.ssh/authorized_keys` and delete the `VPS_SSH_KEY` secret.
+- To revoke CI access, delete the `ovc-github-deploy` line from the VPS user's `~/.ssh/authorized_keys` and delete the `REGISTRY_SSH_KEY` secret.
