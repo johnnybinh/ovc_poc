@@ -158,7 +158,7 @@ Changeset ─┬─ Parents Changeset   (danh sách, 0..n)
 | Bucket | **Một** bucket `ovc-objects`. Theo yêu cầu dùng một bucket; khác quy ước `<project>-<env>-…` của cluster, nên tách môi trường bằng tiền tố `dev/`, `prod/` |
 | Tài khoản MinIO | Hai user riêng `ovc-dev`, `ovc-prod`. Policy chỉ cho `s3:GetObject/PutObject/ListBucket` trên `ovc-objects/dev/*` (hoặc `prod/*`). Không dùng khóa root của MinIO |
 | Giới hạn dung lượng | `mc quota set` (hard quota) cho `ovc-objects`, ví dụ 20GiB, để ovc không làm đầy ổ của các project khác |
-| Kết nối từ namespace ovc | Service ExternalName `silo` → `minio.registry.svc.cluster.local` (giống `s3-shared` của lilyo), port 9000, HTTP trong cluster |
+| Kết nối từ namespace ovc | Gọi thẳng `http://minio.registry.svc.cluster.local:9000` (chart không deploy gì cho silo; `silo.endpoint` trong values) |
 | Ai tạo | Người quản trị MinIO, chạy **một lần** bằng `mc` với khóa root (secret `registry/minio`). Plan cung cấp script `deploy/scripts/setup-silo.sh` chỉ in ra các lệnh `mc` để người đó chạy |
 | Secret trong namespace ovc | `ovc-silo`: `S3_ENDPOINT`, `S3_BUCKET=ovc-objects`, `S3_PREFIX=dev` hoặc `prod`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` |
 | Sao lưu | `mc mirror ovc-objects/<env>` ra `/mnt/ovc-server-<env>-backup` (chỉ phần của ovc) |
@@ -266,7 +266,7 @@ Endpoint working tree (`/api/init`, `/api/commit`, `/api/tree` không `rev`) tr�
 |---|---|
 | `Deployment ovc-server` | 2 replica, `RollingUpdate`, không volume, env từ Secret `ovc-mongo` + `ovc-silo`, probe `/healthz` (không cần token) |
 | `StatefulSet mongodb` | 1 replica, `mongo:8`, bật auth, PV hostPath `/mnt/ovc-server-<env>-mongo` pin `vps-8958`, 5Gi |
-| `Service` | `ovc-server:3000`, `mongodb:27017` (ClusterIP); `silo` = ExternalName → `minio.registry.svc.cluster.local` |
+| `Service` | `ovc-server:3000`, `mongodb:27017` (ClusterIP) (silo: gọi thẳng `minio.registry`, không tạo Service) |
 | `Secret` | `ovc-mongo` (mật khẩu sinh ngẫu nhiên lần đầu, không ghi đè), `ovc-silo` (khóa MinIO của env đó), `registry-pull` |
 | `Ingress` | `ovc-dev.shootingstarslab.tech` / `ovc.shootingstarslab.tech`, class `nginx`, `proxy-body-size: 0`, timeout 600s |
 | `NetworkPolicy` | Chỉ pod `ovc-server` được vào `mongodb`; egress của server tới `registry/minio:9000` |

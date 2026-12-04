@@ -40,7 +40,7 @@ JSON
   "${M[@]}" mc admin user add ovcadm "ovc-$ENV" "$SECRET" >/dev/null
   "${M[@]}" mc admin policy attach ovcadm "ovc-$ENV" --user "ovc-$ENV" >/dev/null 2>&1 || true
   kubectl -n "$NS" create secret generic ovc-silo \
-    --from-literal=S3_ENDPOINT=http://silo:9000 --from-literal=S3_BUCKET="$BUCKET" \
+    --from-literal=S3_ENDPOINT=http://minio.registry.svc.cluster.local:9000 --from-literal=S3_BUCKET="$BUCKET" \
     --from-literal=S3_PREFIX="$ENV/" --from-literal=S3_ACCESS_KEY_ID="ovc-$ENV" \
     --from-literal=S3_SECRET_ACCESS_KEY="$SECRET" >/dev/null
   unset SECRET

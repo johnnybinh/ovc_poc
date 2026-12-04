@@ -4,7 +4,7 @@ ovc ({{ .Values.env }}) is deployed to namespace {{ .Release.Namespace }}:
   web      {{ include "ovc.image" .Values.web.image }}  x{{ .Values.web.replicas }}
 {{- end }}
   mongodb  {{ .Values.mongodb.image }}, data in {{ include "ovc.mongoHostPath" . }} on {{ .Values.dataNode }}
-  objects  MinIO {{ .Values.silo.externalName }}, Secret {{ .Values.silo.existingSecret }} (bucket {{ .Values.silo.bucket }}, prefix {{ .Values.env }}/)
+  objects  MinIO {{ .Values.silo.endpoint }}, Secret {{ .Values.silo.existingSecret }} (bucket {{ .Values.silo.bucket }}, prefix {{ .Values.env }}/)
 {{- if .Values.backup.enabled }}
   backup   daily ({{ .Values.backup.schedule }}) into {{ include "ovc.backupHostPath" . }}
 {{- end }}

@@ -4,7 +4,7 @@
 #   mongo/<UTC date-time>/   mongodump --gzip of the ovc database, newest {{ .Values.backup.keep }} kept
 #   objects/                 incremental mirror of {{ .Values.silo.bucket }}/<S3_PREFIX>, laid out as
 #                            <repoId>/<hh>/<rest> (repoId = the repo's Mongo ObjectId)
-# Restore: mongorestore --gzip the chosen dump, then `mc mirror objects/ silo/<bucket>/<S3_PREFIX>`.
+# Restore: mongorestore --gzip the chosen dump, then `mc mirror objects/ <alias>/<bucket>/<S3_PREFIX>`.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -59,15 +59,18 @@ spec:
               envFrom:
                 - secretRef:
                     name: {{ .Values.silo.existingSecret }}
+              env:
+                - name: S3_ENDPOINT
+                  value: {{ .Values.silo.endpoint | quote }}
               command:
                 - /bin/sh
                 - -ec
                 - |
                   export MC_CONFIG_DIR=/tmp/mc
-                  mc alias set silo "$S3_ENDPOINT" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" >/dev/null
+                  mc alias set s3 "$S3_ENDPOINT" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" >/dev/null
                   mkdir -p /backup/objects
                   # No --remove: objects are content-addressed and immutable.
-                  mc mirror --overwrite --quiet "silo/$S3_BUCKET/$S3_PREFIX" /backup/objects
+                  mc mirror --overwrite --quiet "s3/$S3_BUCKET/$S3_PREFIX" /backup/objects
                   echo "objects mirrored to /backup/objects"
               volumeMounts:
                 - { name: backup, mountPath: /backup }

@@ -67,7 +67,7 @@ rm -f /tmp/ovc-$ENV-policy.json
 # Secret read by the chart (ovc-api envFrom + backup CronJob).
 kubectl get namespace ovc-server-$ENV >/dev/null 2>&1 || kubectl create namespace ovc-server-$ENV
 kubectl -n ovc-server-$ENV create secret generic ovc-silo \\
-  --from-literal=S3_ENDPOINT=http://silo:9000 \\
+  --from-literal=S3_ENDPOINT=http://minio.registry.svc.cluster.local:9000 \\
   --from-literal=S3_BUCKET=$BUCKET \\
   --from-literal=S3_PREFIX=$ENV/ \\
   --from-literal=S3_ACCESS_KEY_ID=ovc-$ENV \\

@@ -60,16 +60,17 @@ web:
 #
 # Secret ovc-silo is NOT created by the chart. Create it once per namespace
 # (deploy/scripts/setup-silo.sh prints the command) with keys:
-#   S3_ENDPOINT           http://silo:9000   (the ExternalName service below)
+#   S3_ENDPOINT           ignored: the chart sets it from silo.endpoint
 #   S3_BUCKET             ovc-objects
 #   S3_PREFIX             dev/   or   prod/
 #   S3_ACCESS_KEY_ID      ovc-dev  / ovc-prod
 #   S3_SECRET_ACCESS_KEY  <the MinIO user's secret>
 silo:
   existingSecret: ovc-silo
-  # Service `silo` is an ExternalName pointing at the shared MinIO.
-  externalName: minio.registry.svc.cluster.local
-  port: 9000
+  # The shared MinIO already running on the cluster (namespace registry). The chart deploys
+  # nothing for it: ovc-api and the backup talk to it directly.
+  endpoint: http://minio.registry.svc.cluster.local:9000
+  port: 9000            # for the NetworkPolicy egress rule
   namespace: registry   # for the NetworkPolicy egress rule
   bucket: ovc-objects
 
