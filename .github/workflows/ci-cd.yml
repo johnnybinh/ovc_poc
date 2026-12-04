@@ -60,19 +60,21 @@ jobs:
       OVC_TEST_S3_SECRET: ovctest-secret # throwaway MinIO inside this job only
     steps:
       - uses: actions/checkout@v4
+      # MinIO stopped publishing free images (quay.io/minio and minio/* on Docker Hub refuse pulls);
+      # pgsty/minio and pgsty/mc are maintained community builds of the same server and client.
       - name: Start MongoDB and MinIO
         working-directory: .
         run: |
           docker run -d --name mongo -p 27017:27017 mongo:8
           docker run -d --name minio -p 9100:9000 \
             -e MINIO_ROOT_USER="$OVC_TEST_S3_KEY" -e MINIO_ROOT_PASSWORD="$OVC_TEST_S3_SECRET" \
-            quay.io/minio/minio:latest server /data
+            pgsty/minio:latest server /data
           for _ in $(seq 60); do
             docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 \
               && curl -sf http://127.0.0.1:9100/minio/health/live >/dev/null && break
             sleep 1
           done
-          docker run --rm --network host --entrypoint sh quay.io/minio/mc:latest -c \
+          docker run --rm --network host --entrypoint sh pgsty/mc:latest -c \
             "mc alias set t $OVC_TEST_S3_ENDPOINT $OVC_TEST_S3_KEY $OVC_TEST_S3_SECRET >/dev/null && mc mb -p t/$OVC_TEST_S3_BUCKET"
       - uses: oven-sh/setup-bun@v2
         with: { bun-version: "${{ env.BUN_VERSION }}" }

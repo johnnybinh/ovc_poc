@@ -126,7 +126,7 @@ backup:
   schedule: "30 3 * * *"
   keep: 7
   hostPath: ""   # default /mnt/ovc-server-<env>-backup
-  mcImage: minio/mc:latest
+  mcImage: pgsty/mc:latest # minio/* images are no longer published; same client, community build
   pullPolicy: IfNotPresent
 
 nodeSelector: {}
