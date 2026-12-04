@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DeleteRepo } from "@/components/DeleteRepo";
 import { MembersManager } from "@/components/MembersManager";
 import { api } from "@/lib/api";
 
@@ -23,6 +24,7 @@ export default async function MembersPage({ params }: Props) {
         </p>
       </div>
       <MembersManager owner={repo.owner} repo={repo.name} members={members} me={me.username} canManage={repo.role === "owner"} />
+      {repo.role === "owner" && <DeleteRepo owner={repo.owner} repo={repo.name} />}
     </div>
   );
 }

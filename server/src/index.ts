@@ -354,7 +354,7 @@ export function createServer(
     let principal: Promise<Principal | null> | undefined;
     const who = () => (principal ??= auth!.authenticate(req));
     if (auth) {
-      const res = await authRoutes(auth, req, url, who, server);
+      const res = await authRoutes(auth, req, url, who, server, provider.destroy && ((id) => provider.destroy!(id)));
       if (res) return res;
     }
 

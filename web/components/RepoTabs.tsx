@@ -8,7 +8,7 @@ export function RepoTabs({ base, defaultBranch }: { base: string; defaultBranch:
   const tabs = [
     { href: base, label: "Changesets", active: path === base || path.startsWith(`${base}/changeset/`) },
     { href: `${base}/tree/${encodeURIComponent(defaultBranch)}`, label: "Files", active: path.startsWith(`${base}/tree/`) },
-    { href: `${base}/settings/members`, label: "Members", active: path.startsWith(`${base}/settings/`) },
+    { href: `${base}/settings/members`, label: "Settings", active: path.startsWith(`${base}/settings/`) },
   ];
   return (
     <nav className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs w-fit">

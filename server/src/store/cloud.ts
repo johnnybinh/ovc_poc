@@ -174,6 +174,22 @@ export async function cloudProvider(cfg: CloudConfig): Promise<StoreProvider & {
     async open(key) {
       return new CloudRepoStore(key, s3, prefix, db, cache);
     },
+    async destroy(key) {
+      if (!key || key.includes("..")) throw new Error(`invalid repository key: ${key}`);
+      await Promise.all([
+        db.collection<RefDoc>("refs").deleteMany({ "_id.r": key }),
+        db.collection<ChangesetDoc>("changesets").deleteMany({ "_id.r": key }),
+        db.collection<PushDoc>("pushes").deleteMany({ repo: key }),
+      ]);
+      // the trailing slash keeps repo "ab" from matching "abc/..."
+      const keyPrefix = `${prefix}${key}/`;
+      let continuationToken: string | undefined;
+      do {
+        const page = await s3.list({ prefix: keyPrefix, maxKeys: 1000, continuationToken });
+        await mapLimit(page.contents ?? [], 32, (o) => s3.delete(o.key));
+        continuationToken = page.isTruncated ? page.nextContinuationToken : undefined;
+      } while (continuationToken);
+    },
     close: () => mongo.close(),
   };
 }
