@@ -1,0 +1,39 @@
+{{- if .Values.ingress.enabled }}
+{{- if or (not .Values.ingress.webHost) (not .Values.ingress.apiHost) }}{{ fail "ingress.webHost and ingress.apiHost are required when ingress.enabled" }}{{ end }}
+{{- /* Two Ingress objects: ingress-nginx annotations apply per object, and only
+       the API needs unlimited bodies and long timeouts. */}}
+{{- range $i := list (dict "name" "web" "host" .Values.ingress.webHost "svc" "web" "extra" dict)
+                     (dict "name" "ovc-api" "host" .Values.ingress.apiHost "svc" "ovc-api" "extra" .Values.ingress.apiAnnotations) }}
+{{- if or (ne $i.svc "web") $.Values.web.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $i.name }}
+  labels:
+    {{- include "ovc.labels" (dict "ctx" $ "component" $i.svc) | nindent 4 }}
+  {{- $ann := merge (dict) $i.extra $.Values.ingress.annotations }}
+  {{- with $ann }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $.Values.ingress.className }}
+  {{- with $.Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ $i.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $i.svc }}
+                port:
+                  name: http
+{{- end }}
+{{- end }}
+{{- end }}

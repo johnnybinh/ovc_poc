@@ -1,0 +1,134 @@
+# Defaults. values-dev.yaml / values-prod.yaml override per environment.
+# One release per namespace: ovc-server-dev, ovc-server-prod (release name = namespace).
+# deploy.sh sets api.image.tag and web.image.tag with --set.
+
+# Environment name: used in hostPath names and as the object prefix in MinIO.
+env: dev
+
+# Node that holds hostPath data (MongoDB volume, backups). The cluster has no
+# StorageClass, so data is pinned to one node.
+dataNode: vps-8958
+
+imagePullSecrets:
+  - name: registry-pull   # copied from ats-core-dev by deploy.sh
+
+# ---------------------------------------------------------------- ovc-api
+api:
+  image:
+    registry: registry.shootingstarslab.tech   # where the cluster PULLS from
+    repository: ovc-server
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 2
+  port: 3000
+  # OVC_SIGNUP=open lets anyone create an account on the web; closed = accounts
+  # are created by an admin (see NOTES.txt: admin.ts create-user).
+  signup: closed
+  # S3 region for request signing; MinIO ignores it (api default us-east-1).
+  s3Region: ""
+  env: {}   # extra plain environment variables
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { memory: 512Mi }
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+
+# ---------------------------------------------------------------- web (Next.js)
+web:
+  enabled: true
+  image:
+    registry: registry.shootingstarslab.tech
+    repository: ovc-web
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 2
+  port: 3000
+  # Public URL of the API, shown to users (CLI clone URLs, token pages).
+  publicApiUrl: ""
+  env: {}
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { memory: 512Mi }
+  podSecurityContext: {}
+
+# ---------------------------------------------------------------- secrets
+# Secret ovc-api (OVC_PROXY_SECRET, shared by ovc-api and web) and Secret ovc-mongo
+# (root + app credentials, MONGO_URL) are generated once by the chart and
+# looked up on every upgrade, so they never rotate. Both survive `helm uninstall`.
+#
+# Secret ovc-silo is NOT created by the chart. Create it once per namespace
+# (deploy/scripts/setup-silo.sh prints the command) with keys:
+#   S3_ENDPOINT           ignored: the chart sets it from silo.endpoint
+#   S3_BUCKET             ovc-objects
+#   S3_PREFIX             dev/   or   prod/
+#   S3_ACCESS_KEY_ID      ovc-dev  / ovc-prod
+#   S3_SECRET_ACCESS_KEY  <the MinIO user's secret>
+silo:
+  existingSecret: ovc-silo
+  # The shared MinIO already running on the cluster (namespace registry). The chart deploys
+  # nothing for it: ovc-api and the backup talk to it directly.
+  endpoint: http://minio.registry.svc.cluster.local:9000
+  port: 9000            # for the NetworkPolicy egress rule
+  namespace: registry   # for the NetworkPolicy egress rule
+  bucket: ovc-objects
+
+# ---------------------------------------------------------------- MongoDB
+mongodb:
+  image: mongo:8
+  pullPolicy: IfNotPresent
+  port: 27017
+  rootUsername: root
+  appUsername: ovc
+  database: ovc
+  # Keep the WiredTiger cache small: the nodes are shared.
+  wiredTigerCacheSizeGB: 0.25
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits:   { memory: 1Gi }
+  persistence:
+    size: 10Gi
+    # Static hostPath PV pinned to dataNode. Default /mnt/ovc-server-<env>-mongo.
+    createPV: true
+    hostPath: ""
+    storageClass: ""
+    # PV and PVC survive `helm uninstall`.
+    keep: true
+
+# ---------------------------------------------------------------- Ingress
+# Two hosts: web host -> web, api host -> ovc-api. DNS goes through Cloudflare.
+ingress:
+  enabled: false
+  className: nginx
+  webHost: ""
+  apiHost: ""
+  annotations: {}      # added to both Ingresses
+  apiAnnotations:
+    # Pushes upload object batches; don't cap their size, give big pulls time.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+  tls: []   # e.g. [{ secretName: ovc-tls, hosts: [ovc.example.com] }]
+
+# ---------------------------------------------------------------- NetworkPolicy
+# mongodb accepts only ovc-api (and the backup job); ovc-api may reach only
+# mongodb, DNS and MinIO; web may reach only ovc-api and DNS.
+networkPolicy:
+  enabled: true
+
+# ---------------------------------------------------------------- Backup
+# Daily: mongodump into <hostPath>/mongo/<date> (keep `keep` dumps) and
+# `mc mirror` of ovc-objects/<env>/ into <hostPath>/objects. Objects are
+# content-addressed and never rewritten, so one incremental mirror (no
+# --remove) holds every object any kept dump can reference.
+backup:
+  enabled: true
+  schedule: "30 3 * * *"
+  keep: 7
+  hostPath: ""   # default /mnt/ovc-server-<env>-backup
+  mcImage: pgsty/mc:latest # minio/* images are no longer published; same client, community build
+  pullPolicy: IfNotPresent
+
+nodeSelector: {}
+tolerations: []

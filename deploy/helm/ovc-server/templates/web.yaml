@@ -1,0 +1,90 @@
+{{- if .Values.web.enabled }}
+{{- $c := dict "ctx" $ "component" "web" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.web.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels:
+      {{- include "ovc.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ovc.selector" $c | nindent 8 }}
+      annotations:
+        # Restart pods when the chart-managed secrets change.
+        checksum/secrets: {{ include (print $.Template.BasePath "/generated.yaml") . | sha256sum }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.web.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "ovc.selector" $c | nindent 14 }}
+      containers:
+        - name: web
+          image: {{ include "ovc.image" .Values.web.image }}
+          imagePullPolicy: {{ .Values.web.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.web.port }}
+          env:
+            - name: PORT
+              value: {{ .Values.web.port | quote }}
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            # The browser never talks to the API directly; Next.js proxies /api/* here.
+            - name: OVC_API_INTERNAL_URL
+              value: "http://ovc-api:3000"
+            - name: OVC_PUBLIC_API_URL
+              value: {{ .Values.web.publicApiUrl | quote }}
+            # Sent as X-OVC-Proxy-Secret with session calls; same value as ovc-api's.
+            - name: OVC_PROXY_SECRET
+              valueFrom:
+                secretKeyRef: { name: ovc-api, key: OVC_PROXY_SECRET }
+            {{- range $k, $v := .Values.web.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /login, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /login, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.web.resources | nindent 12 }}
+      {{- include "ovc.scheduling" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ovc.selector" $c | nindent 4 }}
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+{{- end }}

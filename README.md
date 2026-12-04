@@ -139,8 +139,14 @@ All state is in one folder: `~/.ovc` (set `OVC_HOME` to use another).
     macOS (`macos.ts`), and WinFsp on Windows (`windows.ts`).
   - `scripts/package.ts` builds a release archive; `installation/` has the
     install scripts.
-- `server/` hosts repositories over HTTP and serves a dashboard. It reuses the
-  client's storage code.
+- `server/` is the ovc api: it hosts repositories over HTTP and reuses the
+  client's storage code. `OVC_STORE=fs` (default) serves one folder with no
+  accounts; `OVC_STORE=cloud` keeps objects in S3/MinIO and refs, changesets,
+  accounts, tokens and members in MongoDB (`server/src/store`, `server/src/auth`).
+- `web/` is the Next.js site: sign-up, repositories, changesets, diffs, files,
+  members and access tokens. It reaches the api only through its own `/api` proxy.
+- `deploy/` has the Helm chart (ovc-api, web, MongoDB per namespace) and the
+  MinIO setup script; `.claude/skills/vps/scripts/deploy.sh dev|prod` deploys it.
 
 The daemon runs under **Node**, not Bun. Bun's libuv shim doesn't implement
 `uv_sem_init`, which `@cocalc/fuse-native`'s background thread needs, so it
@@ -199,8 +205,13 @@ echo hello > README.md
 ovc-dev init && ovc-dev add . && ovc-dev commit -m "first"
 cd <this repo>/server && bun src/index.ts /tmp/origin
 ```
-The server listens on port 3000 (set `PORT` to change it) and serves a
-dashboard at http://localhost:3000.
+The server listens on port 3000 (set `PORT` to change it). For a UI, run the
+web app (`cd web && OVC_API_INTERNAL_URL=http://localhost:3000 npm run dev`)
+against a cloud-mode api, or `npm run dev:mock` to try it without one.
+
+With accounts (cloud mode), create an access token on the web page
+Settings → Access tokens, then `ovc login <api-url>` (paste it) and clone
+`<api-url>/<owner>/<repo>`. `OVC_TOKEN` overrides the saved token.
 
 In another shell, clone it as a mount and use it as in [Usage](#usage):
 ```

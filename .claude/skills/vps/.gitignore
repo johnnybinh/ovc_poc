@@ -1,0 +1,4 @@
+# Never commit credentials.
+.env
+*.key
+id_vps*

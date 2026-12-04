@@ -91,9 +91,9 @@ test("end to end: init, status, commit, log, diff between commits", async () => 
   await repo.add(["a.txt"]);
   const c2 = (await repo.commit("second"))!;
   const found = await Repository.find(join(dir, "node_modules"));
-  const log = [];
-  for await (const [h, c] of found.log()) log.push([h, c.message, c.parent]);
-  expect(log).toEqual([[c2, "second", c1], [c1, "first", null]]);
+  const log: unknown[] = [];
+  for await (const [h, c] of found.log()) log.push([h, c.message, c.parents]);
+  expect(log).toEqual([[c2, "second", [c1]], [c1, "first", []]]);
 
   expect(await repo.resolve(c1!.slice(0, 8))).toBe(c1!);
   const t = (h: string) => readCommit(repo.ovc, h);

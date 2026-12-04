@@ -1,0 +1,151 @@
+{{- $c := dict "ctx" $ "component" "mongodb" }}
+{{- $p := .Values.mongodb.persistence }}
+{{- if $p.createPV }}
+# Static hostPath PV (the cluster has no StorageClass), pinned to dataNode.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ include "ovc.mongoPvName" . }}
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+  {{- if $p.keep }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  capacity:
+    storage: {{ $p.size }}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: {{ .Release.Namespace }}
+    name: mongodb-data
+  hostPath:
+    path: {{ include "ovc.mongoHostPath" . }}
+    type: DirectoryOrCreate
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [{{ .Values.dataNode | quote }}]
+---
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongodb-data
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+  {{- if $p.keep }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ $p.storageClass | quote }}
+  {{- if $p.createPV }}
+  volumeName: {{ include "ovc.mongoPvName" . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size }}
+---
+# Runs once, on an empty data directory, as root: creates the app user that
+# ovc-api connects with (readWrite on the ovc database only).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mongodb-init
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+data:
+  10-app-user.js: |
+    const name = process.env.MONGO_APP_DB;
+    db.getSiblingDB(name).createUser({
+      user: process.env.MONGO_APP_USERNAME,
+      pwd: process.env.MONGO_APP_PASSWORD,
+      roles: [{ role: "readWrite", db: name }],
+    });
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: mongodb
+  selector:
+    matchLabels:
+      {{- include "ovc.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ovc.selector" $c | nindent 8 }}
+    spec:
+      # The official image starts as root, chowns /data/db, then drops to uid 999.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: mongodb
+          image: {{ .Values.mongodb.image }}
+          imagePullPolicy: {{ .Values.mongodb.pullPolicy }}
+          args: ["--wiredTigerCacheSizeGB", {{ .Values.mongodb.wiredTigerCacheSizeGB | quote }}]
+          ports:
+            - name: mongo
+              containerPort: 27017
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom: { secretKeyRef: { name: ovc-mongo, key: MONGO_ROOT_USERNAME } }
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: ovc-mongo, key: MONGO_ROOT_PASSWORD } }
+            - name: MONGO_APP_USERNAME
+              valueFrom: { secretKeyRef: { name: ovc-mongo, key: MONGO_APP_USERNAME } }
+            - name: MONGO_APP_PASSWORD
+              valueFrom: { secretKeyRef: { name: ovc-mongo, key: MONGO_APP_PASSWORD } }
+            - name: MONGO_APP_DB
+              valueFrom: { secretKeyRef: { name: ovc-mongo, key: MONGO_APP_DB } }
+          readinessProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: mongo }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.mongodb.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mongodb-data
+        - name: init
+          configMap:
+            name: mongodb-init
+      {{- include "ovc.scheduling" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb
+  labels:
+    {{- include "ovc.labels" $c | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ovc.selector" $c | nindent 4 }}
+  ports:
+    - name: mongo
+      port: {{ .Values.mongodb.port }}
+      targetPort: mongo

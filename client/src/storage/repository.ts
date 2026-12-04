@@ -16,8 +16,13 @@ import {
   writeBlob,
   writeCommit,
   writeTree,
+  parsePerson,
+  type ChangesetV2,
   type Commit,
+  type Person,
 } from "./objects.ts";
+import { computeFileChanges } from "./changes.ts";
+import { usernameFor } from "../core/auth-token.ts";
 import { hasAncestor } from "./sync.ts";
 
 const exists = (p: string) => stat(p).then(() => true, () => false);
@@ -30,7 +35,13 @@ export type StatusResult = {
   untracked: string[];
 };
 
-type RepoConfig = { version?: number; author?: string; remotes?: Record<string, string> };
+type RepoConfig = {
+  version?: number;
+  /** legacy "Name <email>"; `user` wins when set */
+  author?: string;
+  user?: { name?: string; email?: string };
+  remotes?: Record<string, string>;
+};
 
 /** Lists a working copy's non-ignored files, keyed by repo-relative path. */
 export type FileLister = (isIgnored: IsIgnored) => Promise<Map<string, WorkFile>>;
@@ -443,9 +454,32 @@ export class Repository {
     return Bun.file(this.configPath()).json().catch(() => fallback);
   }
 
-  async author(): Promise<string> {
-    if (process.env.OVC_AUTHOR) return process.env.OVC_AUTHOR;
-    return (await this.readConfig({})).author ?? "Unknown <unknown@localhost>";
+  /** OVC_AUTHOR ("Name <email>") wins, then `user.name`/`user.email`, then the legacy `author` key. */
+  async author(): Promise<Person> {
+    if (process.env.OVC_AUTHOR) return parsePerson(process.env.OVC_AUTHOR);
+    const cfg = await this.readConfig({});
+    if (cfg.user?.name || cfg.user?.email) return { name: cfg.user.name ?? "Unknown", email: cfg.user.email ?? "" };
+    if (cfg.author) return parsePerson(cfg.author);
+    // nothing configured: the account `ovc login` saved for origin's server
+    const origin = cfg.remotes?.origin;
+    const username = origin ? usernameFor(origin) : null;
+    return username ? { name: username, email: "" } : parsePerson("Unknown <unknown@localhost>");
+  }
+
+  /** OVC_COMMITTER ("Name <email>"), else the author. */
+  async committer(): Promise<Person> {
+    return process.env.OVC_COMMITTER ? parsePerson(process.env.OVC_COMMITTER) : this.author();
+  }
+
+  async getConfig(key: "user.name" | "user.email"): Promise<string | null> {
+    const user = (await this.readConfig({})).user;
+    return (key === "user.name" ? user?.name : user?.email) ?? null;
+  }
+
+  async setConfig(key: "user.name" | "user.email", value: string): Promise<void> {
+    const cfg = await this.readConfig({ version: 1 });
+    cfg.user = { ...cfg.user, [key === "user.name" ? "name" : "email"]: value };
+    await Bun.write(this.configPath(), JSON.stringify(cfg, null, 2) + "\n");
   }
 
   async getRemote(name = "origin"): Promise<string | null> {
@@ -480,13 +514,18 @@ export class Repository {
 
     if (treeHash === parentTree) return null;
 
-    const commit: Commit = {
-      type: "commit",
+    const now = Date.now();
+    const commit: ChangesetV2 = {
+      type: "changeset",
+      version: 2,
       treeHash,
-      parent,
-      message,
+      parents: parent ? [parent] : [],
       author: await this.author(),
-      timestamp: Date.now(),
+      authorDate: now,
+      committer: await this.committer(),
+      commitDate: now,
+      message,
+      fileChanges: await computeFileChanges(parentTree, treeHash, this.loader()),
     };
     const hash = await writeCommit(this.ovc, commit);
     await this.moveHead(hash);
@@ -497,7 +536,7 @@ export class Repository {
     for (let h = await this.headCommit(); h; ) {
       const c = await readCommit(this.ovc, h);
       yield [h, c];
-      h = c.parent;
+      h = c.parents[0] ?? null; // first-parent history
     }
   }
 
