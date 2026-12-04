@@ -1,4 +1,5 @@
 import { sha256 } from "../core/hash.ts";
+import { ancestors } from "../core/merge.ts";
 import { treeHash, type Entry } from "../core/merkle.ts";
 import { hasObject, parentsOf, readCommit, readCompressed, readTree, writeRaw } from "./objects.ts";
 import type { Repository } from "./repository.ts";
@@ -46,11 +47,16 @@ export async function collectReachableObjects(
     }
   }
 
+  // a merge commit's second parent may not lead through `stopAtCommit`, so skip everything it reaches
+  const load = (h: string) => readCommit(repo.ovc, h);
+  // a remote commit we don't have means the push will be refused anyway; send everything like before
+  const known = stopAtCommit && (await hasObject(repo.ovc, stopAtCommit));
+  const remote = known ? await ancestors(stopAtCommit, load) : new Set<string>();
   for (const queue = [commitHash]; queue.length; ) {
     const cur = queue.pop()!;
-    if (cur === stopAtCommit || hashes.has(cur)) continue;
+    if (remote.has(cur) || hashes.has(cur)) continue;
     hashes.add(cur);
-    const commit = await readCommit(repo.ovc, cur);
+    const commit = await load(cur);
     await walkTree(commit.treeHash);
     queue.push(...commit.parents);
   }

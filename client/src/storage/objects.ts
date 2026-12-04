@@ -35,7 +35,8 @@ export type ChangesetV2 = {
 export type CommitV1 = {
   type: "commit";
   treeHash: string;
-  parent: string | null;
+  parent: string | null; // the first parent
+  parents?: string[]; // only on merge commits made before v2; new merges are v2 changesets
   message: string;
   author: string;
   timestamp: number;
@@ -66,7 +67,8 @@ export function normalizeCommit(obj: CommitV1 | ChangesetV2): Commit {
     type: "changeset",
     version: 2,
     treeHash: obj.treeHash,
-    parents: obj.parent ? [obj.parent] : [],
+    // v1 merge commits made by the first ovc merge stored both parents in `parents`
+    parents: parentsOf(obj),
     author,
     authorDate: obj.timestamp,
     committer: author,
