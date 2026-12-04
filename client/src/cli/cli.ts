@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { cp, mkdir, rename, rm, truncate } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -156,6 +156,15 @@ function canonical(path: string): string {
     return join(realpathSync(dirname(path)), basename(path)); // not the mountpoint itself: it may not exist yet
   } catch {
     return path;
+  }
+}
+
+/** True if `dir` holds a file at any depth. Empty folders don't count: `ovc rm` leaves its mountpoint behind. */
+function hasFiles(dir: string): boolean {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).some((e) => !e.isDirectory() || hasFiles(join(dir, e.name)));
+  } catch {
+    return false; // missing, or a stale mount: the daemon reports those
   }
 }
 
@@ -320,6 +329,8 @@ const commands: Record<string, Command> = {
       const origin = await repo.getRemote();
       if (origin !== url) throw new Error(`${mountpoint} was cloned from ${origin}; pick another mountpoint`);
     } else {
+      // a mount would hide the files already there (git refuses this too)
+      if (hasFiles(mountpoint)) throw new Error(`${mountpoint} is not empty; clone into a new or empty folder`);
       repo = await Repository.init(mountpoint, ovc);
       try {
         await repo.setRemote("origin", url);

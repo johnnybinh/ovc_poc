@@ -100,7 +100,9 @@ async function handleMount(remote: string, mountpoint: string, entries?: TreeEnt
   const fuse =
     process.platform === "darwin"
       ? new Fuse(mountpoint, macosOps(checkout), macosMountOptions(mountpoint))
-      : new Fuse(mountpoint, fuseOps(checkout), { force: true, mkdir: true });
+      : // nonEmpty: libfuse 2 refuses a folder with files in it, and `remote add origin` mounts over the
+        // folder's own files (which stay underneath, so every later remount needs it too)
+        new Fuse(mountpoint, fuseOps(checkout), { force: true, mkdir: true, nonEmpty: true });
   return new Promise((resolve) => {
     // fuse-native never calls back when the native mount fails (seen with macFUSE/FSKit),
     // so give up after a while instead of leaving `ovc clone` hanging.
