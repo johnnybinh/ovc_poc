@@ -10,6 +10,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type {
   AccessToken,
   CommitsReply,
+  RefsReply,
   DiffReply,
   DiffStatus,
   FileChange,
@@ -538,6 +539,11 @@ async function route(req: Request): Promise<Response> {
     const { repo } = authorize(requireUser(req), parts[0], parts[1], "read");
     const q = url.searchParams;
     const endpoint = parts.slice(3).join("/");
+
+    if (endpoint === "refs") {
+      const branches = [...repo.refs].map(([name, commit]) => ({ name, commit })).sort((a, b) => a.name.localeCompare(b.name));
+      return json({ defaultBranch: repo.defaultBranch, branches } satisfies RefsReply);
+    }
 
     if (endpoint === "commits") {
       const currentBranch = q.get("branch") || repo.defaultBranch;

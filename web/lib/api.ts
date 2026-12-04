@@ -12,6 +12,7 @@ import type {
   ChangesetList,
   CommitsReply,
   DiffReply,
+  RefsReply,
   MeReply,
   Member,
   Repo,
@@ -153,8 +154,15 @@ export const api = {
 
   async changesets(owner: string, repo: string, q: { branch: string; limit: number }): Promise<ChangesetList> {
     const params = new URLSearchParams({ branch: q.branch, limit: String(q.limit) });
-    const r = await apiGet<CommitsReply>(`/${repoPath(owner, repo)}/api/commits?${params}`);
+    const [r, refs] = await Promise.all([
+      apiGet<CommitsReply>(`/${repoPath(owner, repo)}/api/commits?${params}`),
+      // an API from before GET /api/refs answers 404; fall back to the names seen on the log
+      callApi(`/${repoPath(owner, repo)}/api/refs`, {}, await sessionId())
+        .then((res) => (res.ok ? (res.json() as Promise<RefsReply>) : null))
+        .catch(() => null),
+    ]);
     const branches = new Set<string>([q.branch]);
+    for (const b of refs?.branches ?? []) branches.add(b.name);
     for (const c of r.commits) for (const b of c.branches) branches.add(b);
     return {
       branch: r.currentBranch ?? q.branch,
