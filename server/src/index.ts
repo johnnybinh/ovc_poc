@@ -235,6 +235,15 @@ async function commit({ cwd, req }: Ctx) {
   return Response.json({ hash, message: hash ? "Committed" : "Nothing to commit" });
 }
 
+/** GET /api/refs: every branch with the commit it points at, and the default branch. */
+async function refs({ store: open }: Ctx) {
+  const store = await open();
+  const branches = [...(await store.listRefs())]
+    .map(([name, commit]) => ({ name, commit }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return Response.json({ defaultBranch: await store.defaultBranch(), branches });
+}
+
 // ------------------------------------------------------------------ sync API (used by `ovc push`)
 
 async function syncRef({ store: open, url }: Ctx) {
@@ -303,6 +312,7 @@ const REPO_ROUTES: Record<string, Route> = {
   "/api/diff": { handle: guarded(diff) },
   "/api/diff-steps": { handle: guarded(diffSteps) },
   "/api/tree": { handle: guarded(tree) },
+  "/api/refs": { handle: guarded(refs) },
   "/api/sync/ref": { handle: guarded(syncRef) },
   "/api/sync/check-objects": { method: "POST", handle: guarded(checkObjects) },
   "/api/sync/upload-objects": { method: "POST", handle: guarded(uploadObjects) },

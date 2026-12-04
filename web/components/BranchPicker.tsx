@@ -3,8 +3,8 @@
 import { useRouter } from "next/navigation";
 
 /**
- * Branch <select> that opens the history or file view of the chosen branch. The API has no branch
- * listing, so `branches` are the names seen on the loaded changesets.
+ * Branch <select> that opens the history or file view of the chosen branch. `branches` comes from
+ * GET /api/refs (or, on an older API, the names seen on the loaded changesets).
  */
 export function BranchPicker({ branches, current, base, mode }: { branches: string[]; current: string; base: string; mode: "history" | "tree" }) {
   const router = useRouter();

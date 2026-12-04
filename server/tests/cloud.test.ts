@@ -91,6 +91,16 @@ function storeSuite(name: string, makeProvider: () => Promise<StoreProvider>, ur
       ]);
       const diff: any = await fetch(`${remote}/api/diff?commit=${c2.slice(0, 8)}`).then((r) => r.json());
       expect(diff.files[0].hunks.some((h: any) => h.type === "add" && h.text === "hello 2")).toBe(true);
+
+      // a branch with its own commit is listed, though main's history never reaches it
+      await write(a, "f.txt", "feature");
+      const c3 = await commitAll(a, "on feature");
+      expect((await push(a, remote, "feature")).pushed).toBe(true);
+      const refs: any = await fetch(`${remote}/api/refs`).then((r) => r.json());
+      expect(refs.branches).toEqual([
+        { name: "feature", commit: c3 },
+        { name: "main", commit: c2 },
+      ]);
     });
 
     test("two pushes racing from the same base: exactly one wins, the other gets 409", async () => {

@@ -112,6 +112,12 @@ export interface CommitsReply {
   currentBranch: string | null;
 }
 
+/** GET /:owner/:repo/api/refs: every branch, sorted by name. */
+export interface RefsReply {
+  defaultBranch: string | null;
+  branches: { name: string; commit: string }[];
+}
+
 export type DiffStatus = "ADDED" | "DELETED" | "MODIFIED" | "TYPE_CHANGED";
 
 export interface WireFileDiff {
@@ -161,7 +167,7 @@ export interface ChangesetList {
   branch: string;
   head: string | null;
   changesets: Changeset[];
-  /** Branch names seen on the listed changesets (the API has no branch listing). */
+  /** Every branch on the server (GET /api/refs), plus any seen on the listed changesets. */
   branches: string[];
   /** True when the API returned as many changesets as asked for: there may be more. */
   more: boolean;
