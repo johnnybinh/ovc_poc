@@ -120,6 +120,28 @@ function findNode(root: WireTreeNode, path: string): WireTreeNode | null {
   return node;
 }
 
+/**
+ * For each name in directory `dir`, the newest changeset in `log` (newest first) that added,
+ * changed, renamed or deleted it, or anything under it for a directory. Names no listed changeset
+ * touched are left out: they changed further back, or in a v1 commit, which recorded no file changes.
+ */
+export function lastChanges(log: Changeset[], dir: string, names: string[]): Map<string, Changeset> {
+  const prefix = dir ? `${dir}/` : "";
+  const wanted = new Set(names);
+  const out = new Map<string, Changeset>();
+  for (const c of log) {
+    for (const f of c.fileChanges ?? []) {
+      for (const p of f.oldPath ? [f.path, f.oldPath] : [f.path]) {
+        if (!p.startsWith(prefix)) continue;
+        const name = p.slice(prefix.length).split("/")[0]!;
+        if (wanted.has(name) && !out.has(name)) out.set(name, c);
+      }
+    }
+    if (out.size === wanted.size) break;
+  }
+  return out;
+}
+
 /** Typed calls used by pages. Paths follow the contract in README.md. */
 export const api = {
   me: () => apiGet<MeReply>("/auth/me").then((r) => r.user),
