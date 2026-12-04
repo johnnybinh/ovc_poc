@@ -9,6 +9,9 @@ WORKDIR /app
 # Dependencies first, so source edits reuse the cached install layer.
 COPY server/package.json server/bun.lock ./server/
 RUN cd server && bun install --production --frozen-lockfile
+# client/src imports packages too (node-diff3), and resolution walks up from the importing
+# file: /app/client/src/... never looks in /app/server/node_modules, but it does reach this.
+RUN ln -s server/node_modules node_modules
 COPY client/src ./client/src
 COPY server/src ./server/src
 
