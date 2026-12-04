@@ -1,23 +1,19 @@
-# CI/CD for ovc-api (server/) + web (web/) on the VPS cluster.
-#   pull request      -> test
-#   push to main      -> test -> deploy dev -> deploy prod (waits for approval in the "prod" environment)
-#   Run workflow      -> test -> deploy the chosen environment (prod still needs approval)
+# CI/CD for ovc-api (server/) + web (web/) on the VPS cluster. Only dev is deployed for now.
+#   pull request, push to main  -> test
+#   push a tag v*               -> test -> deploy dev (image tag = the git tag)
+#   Run workflow (Actions tab)  -> test -> deploy dev (redeploy without a new tag)
 # Deploying runs .claude/skills/vps/scripts/deploy.sh over SSH, the same script used by hand:
 # images are built on the VPS, pushed to its registry, then helm upgrade --atomic (rolls back on failure).
-# Setup (secrets, environments, deploy key): docs/ci-cd.md
+# Prod is deployed by hand for now: .claude/skills/vps/scripts/deploy.sh prod
+# Setup (secrets, environment, deploy key): docs/ci-cd.md
 name: ci-cd
 
 on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      environment:
-        description: Environment to deploy
-        type: choice
-        options: [dev, prod]
-        default: dev
 
 permissions:
   contents: read
@@ -115,9 +111,7 @@ jobs:
 
   deploy-dev:
     needs: [client, server, web, chart]
-    if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     environment:
       name: dev
@@ -138,40 +132,13 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-        run: TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" .claude/skills/vps/scripts/deploy.sh dev
+        # a tag push uses the git tag (e.g. v0.3.0); Run workflow uses <date>-<commit>
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then TAG="${GITHUB_REF_NAME//\//-}"
+          else TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"; fi
+          echo "image tag: $TAG"
+          TAG="$TAG" .claude/skills/vps/scripts/deploy.sh dev
       - name: Public check
         run: |
           curl -sf https://ovc-api-dev.shootingstarslab.tech/healthz
           curl -sf -o /dev/null -w "web: %{http_code}\n" https://ovc-dev.shootingstarslab.tech/login
-
-  deploy-prod:
-    needs: [client, server, web, chart, deploy-dev]
-    # after dev on main, or when Run workflow picks prod (deploy-dev is skipped then)
-    if: >-
-      always() && !cancelled() &&
-      needs.client.result == 'success' && needs.server.result == 'success' &&
-      needs.web.result == 'success' && needs.chart.result == 'success' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.deploy-dev.result == 'success') ||
-       (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' && github.ref == 'refs/heads/main'))
-    runs-on: ubuntu-24.04
-    environment:
-      name: prod # required reviewers on this environment = the manual approval
-      url: https://ovc.shootingstarslab.tech
-    concurrency: { group: deploy-prod, cancel-in-progress: false }
-    steps:
-      - uses: actions/checkout@v4
-      - name: SSH key
-        env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
-        run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: deploy.sh prod
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-          CONFIRM_PROD: "yes" # the approval in the prod environment is the confirmation
-        run: TAG="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" .claude/skills/vps/scripts/deploy.sh prod

@@ -4,9 +4,12 @@ Workflow: [`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml). Runs 
 
 | Event | Jobs |
 |---|---|
-| Pull request | `client`, `server`, `web`, `chart` |
-| Push to `main` | the four tests → `deploy-dev` → `deploy-prod` (waits for approval) |
-| Actions → ci-cd → Run workflow (`dev` or `prod`) | the four tests → that environment (`prod` still waits for approval, `main` only) |
+| Pull request, push to `main` | `client`, `server`, `web`, `chart` (tests only) |
+| Push a tag `v*` (e.g. `v0.3.0`) | the four tests → `deploy-dev`, image tag = the git tag |
+| Actions → ci-cd → Run workflow | the four tests → `deploy-dev`, image tag = `<UTC date>-<commit>` |
+
+Only **dev** is deployed by CI for now. Prod is deployed by hand: `.claude/skills/vps/scripts/deploy.sh prod`.
+A GitHub release (`release.yml`) creates a `v*` tag too, so publishing a release also deploys dev.
 
 What each job checks:
 
@@ -17,7 +20,6 @@ What each job checks:
 
 Each deploy job SSHes to the VPS and runs [`.claude/skills/vps/scripts/deploy.sh`](../.claude/skills/vps/scripts/deploy.sh), the same script used by hand:
 - It uploads the source, builds both images on the VPS, pushes them to `localhost:30500`, then runs `helm upgrade --atomic`. If the new pods don't become Ready, helm puts the previous version back.
-- The image tag is `<UTC date>-<commit>`.
 - Deploys of one environment never overlap.
 
 Pull requests from forks get no secrets and never deploy.
@@ -60,23 +62,13 @@ Only if SSH is not on port 22:
 (set -a; source .env; gh variable set VPS_PORT --body "${VPS_PORT:-22}")
 ```
 
-### 3. Environments
+### 3. Environment
 
-`dev` deploys without approval. `prod` waits for a required reviewer, which is the manual approval. This command makes you the reviewer:
+Create the `dev` environment (no reviewers, no branch rule, so tags can deploy to it):
 
 ```bash
 gh api -X PUT repos/shooting-star-studio/ovc_cli/environments/dev >/dev/null
 ```
-
-```bash
-gh api -X PUT repos/shooting-star-studio/ovc_cli/environments/prod -F "reviewers[][type]=User" -F "reviewers[][id]=$(gh api user -q .id)" -F "deployment_branch_policy[protected_branches]=false" -F "deployment_branch_policy[custom_branch_policies]=true" >/dev/null
-```
-
-```bash
-gh api -X POST repos/shooting-star-studio/ovc_cli/environments/prod/deployment-branch-policies -f name=main >/dev/null
-```
-
-You can do the same in the web UI: Settings → Environments → `prod` → Required reviewers, and Deployment branches = `main`.
 
 ### 4. Files the workflow needs in git
 
@@ -84,15 +76,19 @@ You can do the same in the web UI: Settings → Environments → `prod` → Requ
 
 ## Day to day
 
-- **Merge to `main`:** dev updates by itself. The run then shows **Review deployments** for `prod`. Approve it to ship the same commit, or leave it (it expires after 30 days).
-- **Redeploy without a new commit:** Actions → ci-cd → Run workflow → `dev` or `prod`.
+- **Deploy dev:** tag the commit and push the tag:
+  ```bash
+  git tag v0.3.0 && git push origin v0.3.0
+  ```
+  The run shows under Actions → ci-cd. If a test fails, nothing is deployed.
+- **Redeploy without a new tag:** Actions → ci-cd → Run workflow.
 - **Roll back:**
   ```bash
   .claude/skills/vps/scripts/rollback.sh dev
   ```
-  or rerun an older successful run's deploy job.
+  or rerun an older tag's deploy job.
 
 ## Security notes
 
-- `VPS_USER` is the account `deploy.sh` already uses (root on the shared host). Anyone who can change the workflow on `main`, or approve `prod`, can run commands there. Protect `main` (Settings → Branches: require a pull request) so workflow changes are reviewed.
+- `VPS_USER` is the account `deploy.sh` already uses (root on the shared host). Anyone who can push a `v*` tag can deploy dev and so run commands there. Protect `main` (require a pull request) and limit who may create `v*` tags (Settings → Rules → Rulesets → tag rule).
 - To revoke CI access, delete the `ovc-github-deploy` line from the VPS user's `~/.ssh/authorized_keys` and delete the `VPS_SSH_KEY` secret.
