@@ -36,5 +36,7 @@ export interface StoreProvider {
   readonly kind: "fs" | "cloud";
   /** The store for repository `key` (`owner/repo`, or `default` for the legacy `/api/*` routes). */
   open(key: string): Promise<RepoStore>;
+  /** Removes every object, ref and changeset stored for `key`. Used after a repository is deleted. */
+  destroy?(key: string): Promise<void>;
   close?(): Promise<void>;
 }

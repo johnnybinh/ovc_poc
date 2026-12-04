@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MongoClient } from "mongodb";
+import { S3Client } from "bun";
+import { MongoClient, ObjectId } from "mongodb";
 import { sha256 } from "../../client/src/core/hash.ts";
 import { Repository } from "../../client/src/storage/repository.ts";
 import { push } from "../../client/src/storage/sync.ts";
@@ -18,6 +19,13 @@ const MONGO = process.env.OVC_TEST_MONGO_URL;
 const run = Date.now().toString(36);
 const dbName = `ovc_authtest_${run}`;
 const PROXY_SECRET = "proxy-secret-for-tests";
+const s3cfg = {
+  endpoint: process.env.OVC_TEST_S3_ENDPOINT ?? "http://127.0.0.1:9100",
+  bucket: process.env.OVC_TEST_S3_BUCKET ?? "ovc-objects-test",
+  accessKeyId: process.env.OVC_TEST_S3_KEY ?? "ovctest",
+  secretAccessKey: process.env.OVC_TEST_S3_SECRET ?? "ovctest-secret",
+};
+const s3prefix = `authtest-${run}/`;
 
 describe.skipIf(!MONGO)("auth", () => {
   let server: ReturnType<typeof createServer>;
@@ -68,13 +76,8 @@ describe.skipIf(!MONGO)("auth", () => {
     provider = await cloudProvider({
       mongoUrl: MONGO!,
       mongoDb: dbName,
-      s3: {
-        endpoint: process.env.OVC_TEST_S3_ENDPOINT ?? "http://127.0.0.1:9100",
-        bucket: process.env.OVC_TEST_S3_BUCKET ?? "ovc-objects-test",
-        accessKeyId: process.env.OVC_TEST_S3_KEY ?? "ovctest",
-        secretAccessKey: process.env.OVC_TEST_S3_SECRET ?? "ovctest-secret",
-      },
-      prefix: `authtest-${run}/`,
+      s3: s3cfg,
+      prefix: s3prefix,
     });
     auth = await Auth.create(provider.db, { signup: "open", proxySecret: PROXY_SECRET });
     server = createServer(tmpdir(), 0, false, provider, auth);
@@ -251,6 +254,32 @@ describe.skipIf(!MONGO)("auth", () => {
     } finally {
       delete process.env.OVC_TOKEN;
     }
+  });
+
+  test("deleting a repository: owners only, from a session; data purged and the name reusable", async () => {
+    await api("POST", "/repos", { sid: alice.sid, body: { name: "doomed" } });
+    await api("POST", "/repos/alice/doomed/members", { sid: alice.sid, body: { username: "bob", role: "write" } });
+    const t = (await api("POST", "/tokens", { sid: alice.sid, body: { name: "d", expiresInDays: 1, scopes: [{ repo: "alice/doomed", perm: "write" }] } })).json;
+    expect((await pushAs(t.token, await newRepo("a.txt", "a"), `${base}/alice/doomed`)).pushed).toBe(true);
+    const id = (await api("GET", "/repos/alice/doomed", { sid: alice.sid })).json.id as string;
+    const objectsOf = async () => (await new S3Client(s3cfg).list({ prefix: `${s3prefix}${id}/` })).contents?.length ?? 0;
+    expect(await objectsOf()).toBeGreaterThan(0);
+
+    expect((await api("DELETE", "/repos/alice/doomed", { sid: bob.sid })).status).toBe(403); // writer, not owner
+    expect((await api("DELETE", "/repos/alice/doomed", { token: t.token })).status).toBe(403); // token, not session
+    expect((await api("DELETE", "/repos/alice/doomed", { sid: alice.sid })).status).toBe(200);
+
+    expect((await api("GET", "/repos/alice/doomed", { sid: alice.sid })).status).toBe(404);
+    expect((await api("GET", "/repos/alice/doomed", { sid: bob.sid })).status).toBe(404);
+    expect((await api("GET", "/alice/doomed/api/sync/ref", { token: t.token })).status).toBe(404);
+    expect(await objectsOf()).toBe(0);
+    expect(await provider.db.collection("refs").countDocuments({ "_id.r": id })).toBe(0);
+    expect(await auth.c.members.countDocuments({ "_id.repo": new ObjectId(id) })).toBe(0);
+    expect((await api("GET", "/tokens", { sid: alice.sid })).json.tokens.find((x: any) => x.name === "d").scopes).toEqual([]);
+
+    // same name again: a new, empty repository
+    expect((await api("POST", "/repos", { sid: alice.sid, body: { name: "doomed" } })).status).toBe(201);
+    expect((await api("GET", "/alice/doomed/api/sync/ref", { sid: alice.sid })).json.commit).toBeNull();
   });
 
   test("logout ends the session", async () => {

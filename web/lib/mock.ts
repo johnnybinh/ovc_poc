@@ -497,6 +497,12 @@ async function route(req: Request): Promise<Response> {
       const { repo, role } = authorize(requireUser(req), parts[1], parts[2], "read");
       return json({ ...describeRepo(repo), role });
     }
+    case "DELETE /repos/:/:": {
+      const { repo } = authorize(requireUser(req), parts[1], parts[2], "owner");
+      s.repos.delete(repoKey(repo.owner, repo.name));
+      for (const t of s.tokens.values()) t.scopes = t.scopes.filter((sc) => sc.repo !== `${repo.owner}/${repo.name}`);
+      return json({ ok: true });
+    }
     case "GET /repos/:/:/members": {
       const { repo } = authorize(requireUser(req), parts[1], parts[2], "read");
       const members: Member[] = [...repo.members]

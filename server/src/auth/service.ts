@@ -347,6 +347,22 @@ export class Auth {
     return { ...this.describeRepo(repo), role: "owner" as Role };
   }
 
+  /**
+   * Deletes `owner/name` and its memberships, and drops it from token scopes. Owners only, from a
+   * web session. Returns the repository id, which keys its stored objects, so the caller can purge them.
+   */
+  async deleteRepo(p: Principal | null, owner: string, name: string): Promise<string> {
+    const { repo } = await this.authorize(p, owner, name, "owner");
+    this.requireSession(p);
+    const id = repo._id.toHexString();
+    await this.c.repos.deleteOne({ _id: repo._id });
+    await Promise.all([
+      this.c.members.deleteMany({ "_id.repo": repo._id }),
+      this.c.tokens.updateMany({ "scopes.repo": id }, { $pull: { scopes: { repo: id } } }),
+    ]);
+    return id;
+  }
+
   describeRepo(r: RepoDoc) {
     return { id: r._id.toHexString(), owner: r.owner, name: r.name, fullName: `${r.owner}/${r.name}`, defaultBranch: r.defaultBranch, createdAt: r.createdAt };
   }

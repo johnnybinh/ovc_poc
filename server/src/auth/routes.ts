@@ -19,8 +19,10 @@ export const errorResponse = (e: unknown) =>
  *   POST /auth/signup {username,email,password}  POST /auth/login {username,password}
  *   POST /auth/logout   GET /auth/me
  *   GET|POST /tokens    DELETE /tokens/:id
- *   GET|POST /repos     GET /repos/:owner/:repo
+ *   GET|POST /repos     GET|DELETE /repos/:owner/:repo
  *   GET|POST /repos/:owner/:repo/members   DELETE /repos/:owner/:repo/members/:username
+ *
+ * `purge` removes a deleted repository's stored objects and refs, keyed by its id.
  */
 export async function authRoutes(
   auth: Auth,
@@ -28,6 +30,7 @@ export async function authRoutes(
   url: URL,
   principal: () => Promise<Principal | null>,
   server?: { requestIP(r: Request): { address: string } | null },
+  purge?: (repoId: string) => Promise<void>,
 ): Promise<Response | null> {
   let parts: string[];
   try {
@@ -73,6 +76,12 @@ export async function authRoutes(
       case "GET /repos/:/:": {
         const { repo, role } = await auth.authorize(await principal(), parts[1]!, parts[2]!, "read");
         return json({ ...auth.describeRepo(repo), role });
+      }
+      case "DELETE /repos/:/:": {
+        const id = await auth.deleteRepo(await principal(), parts[1]!, parts[2]!);
+        // the repository is already gone for everyone; a failed purge only leaves unreachable data
+        await purge?.(id).catch((e) => console.error(`purging repository ${id} failed:`, e));
+        return json({ ok: true });
       }
       case "GET /repos/:/:/members":
         return json({ members: await auth.listMembers(await principal(), parts[1]!, parts[2]!) });
