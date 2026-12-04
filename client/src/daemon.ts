@@ -3,7 +3,7 @@ import { mkdirSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "
 import { createHash } from "crypto";
 import { join } from "path";
 import type Fuse from "@cocalc/fuse-native";
-import { OVC_DIR, SOCK_PATH, PID_PATH, CACHE_DIR, overlayDir, repoDir } from "./core/ipc.ts";
+import { OVC_DIR, SOCK_PATH, PID_PATH, CACHE_DIR, overlappingMount, overlayDir, repoDir } from "./core/ipc.ts";
 import { localBlobs } from "./storage/objects.ts";
 import type { Request, Response } from "./core/ipc.ts";
 import type { TreeEntry } from "./core/remote-client.ts";
@@ -39,6 +39,9 @@ function hashOf(s: string): string {
 
 async function handleMount(remote: string, mountpoint: string, entries?: TreeEntry[]): Promise<Response> {
   if (mounts.has(mountpoint)) return { ok: false, error: `already mounted: ${mountpoint}` };
+  // checked before mkdirSync: creating a folder inside our own mount blocks the thread that would serve it
+  const overlap = overlappingMount(mountpoint, [...mounts.keys()]);
+  if (overlap) return { ok: false, error: `${mountpoint} overlaps the mount at ${overlap}; pick a folder outside it` };
   try {
     mkdirSync(mountpoint, { recursive: true });
   } catch (e) {

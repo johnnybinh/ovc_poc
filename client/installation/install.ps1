@@ -110,10 +110,8 @@
     # ---------------------------------------------------------------- install
 
     # Windows locks running programs, so stop the daemon (it runs libexec\node.exe) before replacing files.
-    $wasRunning = $false
     if (Test-Path $Exe) {
-      $wasRunning = (Invoke-Native $Exe @('daemon', 'status')) -match 'daemon running'
-      if ($wasRunning) { Invoke-Native $Exe @('daemon', 'stop') | Out-Null }
+      if ((Invoke-Native $Exe @('daemon', 'status')) -match 'daemon running') { Invoke-Native $Exe @('daemon', 'stop') | Out-Null }
       $prefix = (Join-Path $InstallDir '') # trailing backslash: don't match a sibling folder like ovc-old
       $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }
       if ($procs) {
@@ -147,10 +145,8 @@
     Write-Host "installed $((Invoke-Native $Exe @('--version')).Trim()) to $InstallDir"
 
     # ---------------------------------------------------------------- daemon
-    if ($wasRunning) {
-      Invoke-Native $Exe @('daemon', 'restart') | Out-Null
-      Write-Host 'restarted the ovc daemon'
-    }
+    # starts it now and at every logon (a per-user Run key, no admin needed); rerunning rewrites the key
+    Write-Host (Invoke-Native $Exe @('daemon', 'install')).Trim()
   } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
   }

@@ -1,4 +1,4 @@
-import { sha256 } from "../core/hash.ts";
+import { EMPTY_HASH, sha256 } from "../core/hash.ts";
 import { ancestors } from "../core/merge.ts";
 import { treeHash, type Entry } from "../core/merkle.ts";
 import { hasObject, parentsOf, readCommit, readCompressed, readTree, writeRaw } from "./objects.ts";
@@ -142,7 +142,7 @@ export async function fetchBlobs(repo: Repository, remoteUrl: string, hashes: st
   const base = remoteUrl.replace(/\/+$/, "");
   let fetched = 0;
   for (const hash of new Set(hashes)) {
-    if (await hasObject(repo.ovc, hash)) continue;
+    if (hash === EMPTY_HASH || (await hasObject(repo.ovc, hash))) continue; // readBlob knows the empty file
     const res = await get(`${base}/api/objects/${hash}`);
     if (!res.ok) throw httpFailure(`fetching blob ${hash} failed`, remoteUrl, res.status);
     const bytes = new Uint8Array(await res.arrayBuffer());
@@ -171,7 +171,7 @@ export async function fetchHistory(repo: Repository, remoteUrl: string, branch =
   };
   // children are stored before their parent, so an interrupted fetch never leaves a tree with missing subtrees
   const getTree = async (hash: string): Promise<void> => {
-    if (await hasObject(repo.ovc, hash)) return;
+    if (hash === EMPTY_HASH || (await hasObject(repo.ovc, hash))) return; // readTree knows the empty tree
     const { bytes, json } = await getObject(hash, (_, t: { entries: Entry[] }) => treeHash(t.entries));
     for (const e of json.entries as Entry[]) if (e.type === "tree") await getTree(e.hash);
     await writeRaw(repo.ovc, hash, bytes);

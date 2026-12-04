@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 import { homedir } from "os";
-import { join } from "path";
+import { join, sep } from "path";
 import { PIPE_PATH } from "../channels/windows.ts";
 import type { MountFile } from "./checkout.ts";
 import type { TreeEntry } from "./remote-client.ts";
@@ -29,6 +29,13 @@ export const repoDir = (mountpoint: string) =>
 /** A mount's saved tree and local edits (tree.json plus overlay copies). */
 export const overlayDir = (mountpoint: string) =>
   join(CACHE_DIR, "overlay", createHash("sha256").update(mountpoint).digest("hex").slice(0, 16));
+
+/**
+ * An existing mount that `mountpoint` is inside of or would cover, if any. Mounting inside one of its
+ * own mounts makes the daemon call into its own FUSE filesystem and hang; covering one hides it.
+ */
+export const overlappingMount = (mountpoint: string, mounts: string[]) =>
+  mounts.find((mp) => mp === mountpoint || mountpoint.startsWith(mp + sep) || mp.startsWith(mountpoint + sep));
 
 export type Request =
   // entries: the commit's files, used only when the mountpoint has no saved tree yet
