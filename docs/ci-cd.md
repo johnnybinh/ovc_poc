@@ -65,7 +65,7 @@ Only if SSH is not on port 22:
 
 ### 3. Environments
 
-Create `dev` and `prod`. Neither needs reviewers: merging is the gate for dev, the tag is the gate for prod.
+GitHub creates `dev` and `prod` by itself the first time a deploy job uses them, so this step is optional and needs admin. Neither needs reviewers: merging is the gate for dev, the tag is the gate for prod. To create them ahead of time:
 
 ```bash
 gh api -X PUT repos/shooting-star-studio/ovc_cli/environments/dev >/dev/null
